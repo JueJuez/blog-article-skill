@@ -23,7 +23,7 @@ import re
 # ---------------------------------------------------------------------------
 # 父领域映射（与 classify_v4d 同源）
 # ---------------------------------------------------------------------------
-INVEST_UPS = {"价投小猪仔", "Mark__Huang", "土斯土耶夫斯基", "笨笨的韭菜", "舟亦横", "青枫浦上Q",
+INVEST_UPS = {"小猪仔步履不停", "价投小猪仔", "Mark__Huang", "土斯土耶夫斯基", "笨笨的韭菜", "舟亦横", "青枫浦上Q",
               "DeepVan的逃生地牢", "中金点睛", "南风", "史诗级韭菜", "趋势浪子", "李自然", "作者",
               "奇衡DK-CAPITAL"}
 SCYS_PARENT = {
@@ -227,7 +227,7 @@ def resolve_subdomain(parent, lede, parts, source, subfolder, body=""):
     if parent in (None, "待定"):
         return "综合"
     if (len(parts) > 1 and parts[0] == MONITOR_ROOT and parts[1] == "B站"
-            and source == "价投小猪仔" and subfolder in PIG_SUBMAP):
+            and source in ("价投小猪仔", "小猪仔步履不停") and subfolder in PIG_SUBMAP):
         return PIG_SUBMAP[subfolder]
     if subfolder and subfolder in SCYS_SUBMAP:
         return SCYS_SUBMAP[subfolder]

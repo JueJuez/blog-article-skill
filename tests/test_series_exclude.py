@@ -37,6 +37,7 @@ def test_no_false_hit():
 def test_load_series_exclude_has_pig():
     from shared.routing import load_series_exclude
     exc = load_series_exclude()
-    assert exc.get("价投小猪仔") == ["小猪仔与生活", "动画片：小猪仔学投资"]
+    # 2026-10-30 UP 改名（价投小猪仔→小猪仔步履不停），规范名跟随现名，旧名在 aliases
+    assert exc.get("小猪仔步履不停") == ["小猪仔与生活", "动画片：小猪仔学投资"]
     # 未配置的账号不得出现
     assert all("series_exclude" not in v for v in exc.values())
