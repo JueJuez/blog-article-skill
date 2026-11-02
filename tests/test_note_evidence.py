@@ -267,3 +267,35 @@ def test_direct_article_blocks_before_save(monkeypatch):
     monkeypatch.setattr(am, 'save_summarized_article', lambda *a, **k: pytest.fail('直连文章也应检查证据'))
     result = am.summarize_and_save('练习方法的原文。' * 30, note_type='general')
     assert 'quote_not_found' in (result[-1] or '')
+
+
+def test_quote_callout_continuation_lines_do_not_block():
+    # 20261102 监控批次回归：[!quote] 块内「——」归属行与金句标题下空 > 分隔行
+    # 曾被 _quotes 整行抽成 quote 而 quote_not_found 误拦。
+    note = ('## 二、金句摘录\n\n'
+            '> [!quote] 明天最后收盘啊 没有亏钱 那就是赢了\n'
+            '> ——谈周一的当天目标\n\n'
+            '> [!quote] 该强不强 那就太弱了啊\n'
+            '> ——论防守品种三个月走不出像样行情\n')
+    source = '明天最后收盘啊 没有亏钱 那就是赢了是吧。该强不强 那就太弱了啊。\n'
+    assert not codes(check(note, source), 'block')
+
+    note_blank = ('## 六、金句摘录（原话）\n\n'
+                  '> 「永远不要用钱来驱动员工。」——作者转述。\n'
+                  '>\n'
+                  '> 「万物皆备于我。」——作者引孟子。\n')
+    source_blank = '他说永远不要用钱来驱动员工。孟子讲万物皆备于我。\n'
+    assert not codes(check(note_blank, source_blank), 'block')
+
+
+def test_quote_callout_continuation_keeps_quotes_and_blocks_real_misses():
+    # 块内多行原话仍逐句抽（含引号的延续行照常定位）；豁免不放松真实缺源拦截。
+    note = ('## 二、金句摘录\n\n'
+            '> [!quote] 第一句原话在这里\n'
+            '> 「第二句原话在这里」\n'
+            '> ——归属说明\n')
+    source = '源里有一句：第一句原话在这里。接着是第二句原话在这里。\n'
+    assert not codes(check(note, source), 'block')
+
+    miss = '## 二、金句摘录\n\n> [!quote] 源里没有的这句话\n> ——归属\n'
+    assert 'quote_not_found' in codes(check(miss, '源是别的内容。'), 'block')

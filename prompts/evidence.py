@@ -131,6 +131,7 @@ def _locate_quote(quote, paragraphs):
 def _quotes(rows):
     active_level = None
     mixed = False
+    in_callout = False
     for n, line, _ in rows:
         heading = re.match(r'^\s*(#{1,6})\s+(.+)', line)
         if heading:
@@ -140,15 +141,22 @@ def _quotes(rows):
             if _QUOTE_HEADING.search(heading[2]):
                 active_level = level
                 mixed = bool(re.search(r'数据|事实|转述|改写|意译', heading[2]))
+            in_callout = False
+            continue
+        if not line.strip():
+            in_callout = False
             continue
         field = _QUOTE_FIELD.search(line)
         if field and not re.search(r'不是|并非|不属于', line[:field.start()]):
+            in_callout = False
             quoted = _QUOTED.findall(field[1])
             for text in quoted or [field[1].strip().strip('“”「」"')]:
-                yield n, text
+                if text.strip():
+                    yield n, text
         elif active_level is not None and line.strip():
             callout = re.match(r'^\s*>\s*\[!quote\]\s*(.*)', line, re.I)
             if callout:
+                in_callout = True
                 if callout[1].strip():
                     yield n, callout[1].strip()
                 continue
@@ -157,9 +165,17 @@ def _quotes(rows):
             quoted = _QUOTED.findall(line)
             if quoted:
                 for text in quoted:
-                    yield n, text
+                    if text.strip():
+                        yield n, text
             elif re.match(r'^\s*(?:>|[-*]\s)', line) and '[!' not in line:
-                yield n, re.sub(r'^\s*(?:>|[-*])\s*', '', line).strip('“”「」"')
+                text = re.sub(r'^\s*(?:>|[-*])\s*', '', line).strip('“”「」"')
+                # callout 块的延续行（空 > 分隔行、——归属行）不是声称的原话，不整行抽
+                if in_callout:
+                    continue
+                if text.strip():
+                    yield n, text
+            elif not re.match(r'^\s*>', line):
+                in_callout = False
 
 
 def _bindings(rows):

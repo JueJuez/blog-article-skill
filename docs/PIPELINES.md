@@ -101,7 +101,7 @@
 
 **类型与过程追踪（2026-10-15，批次2）**：分类理由和版本由 `prompts/classify.py:classify_note_type_with_evidence` 提供；证据不足保守general。`prompts/provenance.py` 统一派单的实际type、auto/manual/legacy来源、源文本hash和prompt hash。文章/视频降级、监控/scys/UP入队、存量重做派单复用该实现，沿现有保存入口传入登记表；元数据不参与去重键和文件名。prompt_scope区分派单模板、文章最终调用模板和视频各次调用；hash不证明模型实际遵循prompt，审核状态不冒充全文通过。
 
-**证据检查（2026-10-15，批次3）**：沿现有verifier/content_signals与只读审计入口加入明确原话定位、资源名称/入口绑定和常量复算检查。共同证据结构、适用语法与不判定边界见 [证据契约](../references/note-evidence-contract.md)。确定缺陷进issues，不受force豁免；疑点进入现有复核队列，不把机械检查当全文语义验收。
+**证据检查（2026-10-15，批次3）**：沿现有verifier/content_signals与只读审计入口加入明确原话定位、资源名称/入口绑定和常量复算检查。共同证据结构、适用语法与不判定边界见 [证据契约](../references/note-evidence-contract.md)。确定缺陷进issues，不受force豁免；疑点进入现有复核队列，不把机械检查当全文语义验收。**金句引用格式边界（2026-11-02）**：`_quotes` 对 `[!quote]` callout 的延续行（空 `>` 分隔行、「——」归属行）不再抽成原话候选，模板金句条款同步写明「callout 内只放原话行、归属写块外」；此前监控批次曾因该口径把两篇稿误拦 `quote_not_found`（原始稿在 `notes/_meta/staged_drafts/20261102/`，新门禁下 0 block）。
 
 批次4收尾复核U2时，数值及股票代码锚点发现媒体文件名标识噪声；沿共同数字正文范围过滤文件引用，不降低召回阈值，正文真实数字仍保留。见[收尾决策](decisions/DECISION-20261015-batch4-closeout.md)。
 
