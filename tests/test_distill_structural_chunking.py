@@ -344,3 +344,51 @@ class TestStructureSingleSource:
             for t in st["tables"]:
                 assert not (c["core_end_line"] >= t["line_start"]
                             and c["core_end_line"] < t["line_end"])
+
+
+# ---------------------------------------------------------------- 8. 暂存头与均衡切分（2026-11-05）
+
+class TestRawHeaderAndBalancedSplit:
+    """2026-11-05 首个真实多块样本（41,911 字）暴露的两个机械缺陷：
+    ① 贪心装填切出 87 字暂存头废块（同一头又作 context 进了第 2 块，重复提炼）；
+    ② 超大单元「第一块装满 + 碎渣尾块」。修法：暂存头不进核心区间、超大单元均衡切分。"""
+
+    def _raw_source(self, body_chars: int = 3000, with_marker: bool = True) -> str:
+        first = "> 原始文章内容（自动暂存）" if with_marker else "> 一段普通引用开头的正文"
+        head = "\n".join([first, "> 标题：某视频标题", "> 时间：2026-11-02 23:53:12", "", "---", ""])
+        return head + "\n" + "\n".join(_lines_of(body_chars))   # 真实格式：--- 后一个空行再起正文
+
+    def test_header_excluded_from_core_but_delivered(self):
+        src = self._raw_source(3000)
+        n = len(src.split("\n"))
+        c = DD.plan_chunks(src)[0]
+        assert (c["core_start_line"], c["core_end_line"]) == (7, n)
+        assert c["start_line"] == 1
+        assert c["context_lines"] == 6
+        assert c["delivered_chars"] > c["core_chars"]
+
+    def test_header_without_marker_not_treated_as_header(self):
+        src = self._raw_source(3000, with_marker=False)
+        c = DD.plan_chunks(src)[0]
+        assert c["core_start_line"] == 1
+
+    def test_header_excluded_in_multichunk_cores_still_partition(self):
+        src = self._raw_source(90000)
+        chunks = DD.plan_chunks(src)
+        n = len(src.split("\n"))
+        assert len(chunks) >= 2
+        assert chunks[0]["core_start_line"] == 7
+        assert chunks[0]["start_line"] == 1 and chunks[0]["context_lines"] == 6
+        for a, b in zip(chunks, chunks[1:]):
+            assert b["core_start_line"] == a["core_end_line"] + 1
+        assert chunks[-1]["core_end_line"] == n
+
+    def test_balanced_split_no_degenerate_chunks(self):
+        """85k 口播 + 暂存头：均衡切分后不再出现「满容量块 + 碎渣尾块」。"""
+        src = self._raw_source(41824)
+        chunks = DD.plan_chunks(src)
+        cores = [c["core_chars"] for c in chunks]
+        assert min(cores) > DD.CHUNK_MAX_CHARS * 0.3, cores
+        longest = max(len("".join(l.split())) for l in src.split("\n"))
+        for c in chunks:
+            assert c["chars"] <= DD.CHUNK_MAX_CHARS + longest

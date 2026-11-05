@@ -508,14 +508,18 @@ def _split_oversized(unit: dict, lines: list, pref: list, max_chars: int) -> lis
             acc += w
         parts.append((s, unit["end"], kind))
     else:
+        # 均衡切分：先定份数与目标块大小，切点随目标走（句界优先），
+        # 不再「第一块装满、剩下全是碎渣」——那会产生超小尾块并把小前部单元挤出成废块。
+        n_parts = max(1, (total + max_chars - 1) // max_chars)
+        target = (total + n_parts - 1) // n_parts
         s, acc, last_sent, j = unit["start"], 0, None, unit["start"]
         while j <= unit["end"]:
             acc += pref[j] - pref[j - 1]
             if _SENTENCE_END_RE.search(lines[j - 1]):
                 last_sent = j
-            if acc >= max_chars:
+            if acc >= target:
                 if (last_sent is not None and last_sent >= s
-                        and pref[last_sent] - pref[s - 1] >= max_chars * 0.4):
+                        and pref[last_sent] - pref[s - 1] >= target * 0.4):
                     cut, cut_kind = last_sent, "sentence"
                 else:
                     cut, cut_kind = j, "hard"
@@ -556,6 +560,29 @@ def _pack_units(flat: list, max_chars: int) -> list:
     return chunks
 
 
+_RAW_HEADER_MARKER = "原始文章内容（自动暂存）"
+
+
+def _leading_header_end(lines: list) -> int:
+    """raw 暂存头行数：`> 原始文章内容（自动暂存）` 引用块 + 紧随的 `---` 分隔（含尾随空行）。
+
+    只有带此标记才认定为系统头——不带标记的普通引用块是正文，不误伤。
+    返回 0 表示无暂存头。
+    """
+    if not lines or not lines[0].lstrip().startswith(">") or _RAW_HEADER_MARKER not in lines[0]:
+        return 0
+    i = 0
+    while i < len(lines) and lines[i].lstrip().startswith(">"):
+        i += 1
+    if i < len(lines) and not lines[i].strip():
+        i += 1
+    if i < len(lines) and lines[i].strip() == "---":
+        i += 1
+        if i < len(lines) and not lines[i].strip():
+            i += 1
+    return i
+
+
 def plan_chunks(source_text: str, max_chars: int = CHUNK_MAX_CHARS,
                 overlap_lines: int = CHUNK_OVERLAP_LINES) -> list:
     """把长源切成带重叠上下文的块（1-based 闭区间），返回 chunk 描述列表。
@@ -569,7 +596,8 @@ def plan_chunks(source_text: str, max_chars: int = CHUNK_MAX_CHARS,
     - `core_start_line`–`core_end_line`：**核心区间**（本块负责提炼的范围），
       字数为 `chars` / `core_chars`（切分容量口径）。
 
-    invariants：核心区间首尾相接覆盖 1..总行数（无空洞、不重复）；重叠只出现在下发范围。
+    invariants：核心区间首尾相接覆盖正文（raw 暂存头不进核心，只作第 1 块前缀上下文；
+    无空洞、不重复）；重叠只出现在下发范围。
     超过容量的结构单元会被切分，并在块上标 `continued` / `continues` / `continuation`，
     派单文案据此说明「接续/尚未结束」，不静默拦腰切。
     """
@@ -579,18 +607,35 @@ def plan_chunks(source_text: str, max_chars: int = CHUNK_MAX_CHARS,
     pref = _prefix_sums(lines)
     n = len(lines)
     total_chars = pref[n]
+    header_end = _leading_header_end(lines)
+    body_start = header_end + 1
+    if header_end and body_start > n:
+        header_end = 0            # 全文只有暂存头：退回旧行为，不让核心区间为空
+        body_start = 1
     if total_chars <= max_chars:
+        if not header_end:
+            return [{"index": 1, "total": 1, "start_line": 1, "end_line": n,
+                     "core_start_line": 1, "core_end_line": n,
+                     "chars": total_chars, "core_chars": total_chars,
+                     "delivered_chars": total_chars,
+                     "context_lines": 0, "boundary": "paragraph",
+                     "continued": False, "continues": False, "continuation": None}]
         return [{"index": 1, "total": 1, "start_line": 1, "end_line": n,
-                 "core_start_line": 1, "core_end_line": n,
-                 "chars": total_chars, "core_chars": total_chars,
+                 "core_start_line": body_start, "core_end_line": n,
+                 "chars": pref[n] - pref[body_start - 1],
+                 "core_chars": pref[n] - pref[body_start - 1],
                  "delivered_chars": total_chars,
-                 "context_lines": 0, "boundary": "paragraph",
+                 "context_lines": header_end, "boundary": "paragraph",
                  "continued": False, "continues": False, "continuation": None}]
 
     from shared.source_material import scan_structure
     st = scan_structure(source_text)
     flat = []
     for unit in _structural_units(lines, st):
+        if unit["end"] < body_start:
+            continue              # 暂存头不进核心提炼区间（只作下发上下文）
+        if unit["start"] < body_start:
+            unit = dict(unit, start=body_start)
         unit["chars"] = pref[unit["end"]] - pref[unit["start"] - 1]
         flat.extend(_split_oversized(unit, lines, pref, max_chars))
 
@@ -599,7 +644,10 @@ def plan_chunks(source_text: str, max_chars: int = CHUNK_MAX_CHARS,
     out = []
     for k, c in enumerate(cores, 1):
         cs, ce = c["start"], c["end"]
-        ctx = min(overlap_lines, cs - 1) if k > 1 else 0
+        if k == 1 and header_end:
+            ctx = header_end      # 第 1 块把暂存头作为前缀上下文下发
+        else:
+            ctx = min(overlap_lines, cs - 1) if k > 1 else 0
         first, last = c["first_cont"], c["last_cont"]
         out.append({
             "index": k, "total": total,

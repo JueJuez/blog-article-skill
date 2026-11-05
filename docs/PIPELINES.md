@@ -14,6 +14,7 @@
 | 缺包 | `filter_pending.py` 报 `needs_distill` / `incomplete` / `stale` 时，先 `distill_prepare.py --emit → 提炼 → --ingest --prepare`，不能拿未提炼 prompt 直接写稿 |
 | 落盘 | 原入口（`save_pending.py` / `save_summary_only`）：去重、版本/同源、机械/内容硬门禁全部保留 |
 | 写作端自检 | 同次写作内的自检与零模型机械对账保留；覆盖疑点只报告，不算语义通过 |
+| 超大源（>40k 字） | **>40k（多块提炼源）写作端走分节写作**（按 hierarchy node 话题分节 + 跨块机械归组 + 统稿接缝对账），2026-11-05 已裁决（[DECISION-20261105](decisions/DECISION-20261105-large-source-sectioned-write.md)；A/B 证据 `notes/_meta/eval/20261105-42k-ab/`）。**生产接线未落地**：接线前 >40k 源入队时不得直接消费单发 pack_only prompt，按试点脚本 `notes/_meta/eval/20261105-42k-ab/run_ab_chain.py` 路径手工分节；≤40k 维持单发。raw 暂存头不进核心提炼区间（2026-11-05 已生效），超大单元均衡切分（同日） |
 
 **不在主流程、但保留可用（勿删、勿默认接线）**：`scripts/run_async_review.py`（落盘后异步复审消费端）、
 `scripts/check_note_coverage.py --emit-patch / --verify-insert-only`（定向补稿任务与纯插入核验）、`NOTE_QUALITY_GATE`（落盘前第二遍 AI 把关）、
