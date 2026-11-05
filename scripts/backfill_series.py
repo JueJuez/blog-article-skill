@@ -17,6 +17,7 @@ series_backfill_failures.json 按 URL 累计失败次数——同集累计 3 次
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from typing import Optional
@@ -79,20 +80,40 @@ def list_season_episodes(url: str) -> Optional[dict]:
         info = _bili_get_video_info(bvid)
     except Exception:
         info = None
-    season = (info or {}).get("ugc_season") or {}
-    sections = season.get("sections") or []
-    if not sections:
+    if not info:
         return None
-    episodes, n = [], 0
-    for sec in sections:
-        for ep in (sec.get("episodes") or []):
-            n += 1
-            episodes.append({
-                "ep_index": n,
-                "url": f"https://www.bilibili.com/video/{ep.get('bvid', '')}",
-            })
-    return {"season_title": season.get("title", ""),
-            "author": (info or {}).get("author", ""), "episodes": episodes}
+    season = info.get("ugc_season") or {}
+    sections = season.get("sections") or []
+    if sections:
+        episodes, n = [], 0
+        for sec in sections:
+            for ep in (sec.get("episodes") or []):
+                n += 1
+                episodes.append({
+                    "ep_index": n,
+                    "url": f"https://www.bilibili.com/video/{ep.get('bvid', '')}",
+                })
+        return {"season_title": season.get("title", ""),
+                "author": info.get("author", ""), "episodes": episodes}
+    # 分P系列课兜底（2026-11-06）：无官方合集、单 BV 多分P（如歪哔巴布_搬运的书课）。
+    # series 取视频标题（整包《》/【】剥掉），每 P 一条：ep_index=P 号，
+    # url 带 ?p=N（fetch_subtitle_only 按 ?p=N 取对应分P字幕），publish_time 用视频级 pubdate。
+    pages = info.get("pages") or []
+    if len(pages) <= 1:
+        return None
+    title = (info.get("title") or "").strip()
+    m = re.fullmatch(r"[《【](.+)[》】]", title)
+    season_title = m.group(1).strip() if m else title
+    episodes = []
+    for i, p in enumerate(pages):
+        page_no = int(p.get("page") or i + 1)
+        episodes.append({
+            "ep_index": page_no,
+            "url": f"https://www.bilibili.com/video/{bvid}?p={page_no}",
+            "publish_time": int(info.get("pubdate") or 0),
+        })
+    return {"season_title": season_title,
+            "author": info.get("author", ""), "episodes": episodes}
 
 
 def _load_pending() -> list:
@@ -168,7 +189,7 @@ def _backfill_one(ep: dict, season_title: str, author: str, report: dict,
         "author": real_author,
         "note_type": fields["note_type"],
         "tags": [real_author] if real_author else [],
-        "publish_time": 0,
+        "publish_time": int(ep.get("publish_time") or 0),
         "folder": series_folder({}, real_author, season_title, url),
         "raw_file": raw_file,
         # 预计算 prompt + provenance（三队列统一口径：monitors/scys/UP），
@@ -184,8 +205,12 @@ def _backfill_one(ep: dict, season_title: str, author: str, report: dict,
     print(f"[backfill] 已入队: {entry['title']} -> {raw_file}")
 
 
-def backfill_series(urls: list, gap: float = None) -> dict:
-    """点名补齐主流程：列全集 → 过滤已登记 → 逐条入队。返回运行报告。"""
+def backfill_series(urls: list, gap: float = None, author_override: str = "") -> dict:
+    """点名补齐主流程：列全集 → 过滤已登记 → 逐条入队。返回运行报告。
+
+    author_override：覆盖入队条目的作者与归档账号（搬运课挂讲师名下，如
+    `--author 夏鹏本鹏`）；series_exclude 守卫仍按源 UP（真实作者）判定。
+    """
     report = {"series": 0, "non_series": 0, "episodes": 0, "skip_summarized": 0,
               "queued": 0, "in_queue": 0, "failed": 0, "manual": []}
     if gap is None:
@@ -221,7 +246,9 @@ def backfill_series(urls: list, gap: float = None) -> dict:
         print(f"[backfill] 系列《{season['season_title']}》：共 {len(episodes)} 集，"
               f"已登记跳过 {len(episodes) - len(todo)}，待补 {len(todo)}")
         for ep in todo:
-            _backfill_one(ep, season["season_title"], season["author"], report, gap)
+            _backfill_one(ep, season["season_title"],
+                          (author_override or "").strip() or season["author"],
+                          report, gap)
     return report
 
 
@@ -230,10 +257,12 @@ def main(argv: list = None) -> int:
         description="系列课点名补齐：列全集 → 过滤已登记 → 逐条入队（D8 失败 3 次转人工）")
     parser.add_argument("--url", action="append", required=True,
                         help="系列任一集 URL，可多次传入处理多个系列")
+    parser.add_argument("--author", default="",
+                        help="覆盖入队条目的作者与归档账号（搬运课挂讲师名下，如 --author 夏鹏本鹏）")
     parser.add_argument("--gap", type=float, default=None,
                         help="抓字幕间隔秒（默认读 BILI_GAP，缺省 30）")
     args = parser.parse_args(argv)
-    report = backfill_series(args.url, gap=args.gap)
+    report = backfill_series(args.url, gap=args.gap, author_override=args.author)
     print("[backfill] 报告: " + json.dumps(report, ensure_ascii=False))
     if report["manual"]:
         print(f"[backfill] 转人工 {len(report['manual'])} 条（失败≥{FAIL_LIMIT} 次）：")

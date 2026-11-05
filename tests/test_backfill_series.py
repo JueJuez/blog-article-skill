@@ -195,3 +195,72 @@ def test_queued_but_not_summarized_counted_not_penalized(tmp_path):
     assert urls[0] not in [m["url"] for m in report["manual"]]   # 不转人工
     pending = _read_json(os.path.join(str(tmp_path), "pending.json"))
     assert len(pending) == 4  # 旧条目保留，ep1 不重复入队，新增 ep2/ep3/ep4 三条
+
+
+# ---------------------------------------------------------------------------
+# 分P系列课兜底（2026-11-06）：无 ugc_season、单 BV 多分P（如搬运书课）
+# ---------------------------------------------------------------------------
+
+def _pages_info(pages: int = 3, title: str = "《测试书课》") -> dict:
+    """view API mock 返回：无 ugc_season、多分P。"""
+    return {"author": AUTHOR, "pubdate": 1700000000, "title": title,
+            "pages": [{"cid": 900 + i, "page": i + 1, "part": f"第{i + 1}节"}
+                      for i in range(pages)],
+            "ugc_season": None}
+
+
+def test_multipage_fallback_expands_pages(tmp_path):
+    """无合集的多P视频 → 按分P展开成系列课：series=视频标题剥整包《》，
+    每P一条（ep_index=P号、url 带 ?p=N、publish_time=视频级 pubdate）；
+    单P无合集仍是「非系列」（不误展开）。"""
+    ctx = _common_patches(str(tmp_path), ep2_hit=False, info=_pages_info())
+    for c in ctx:
+        c.start()
+    try:
+        season = bs.list_season_episodes(SEASON_URL)
+        assert season["season_title"] == "测试书课"          # 整包《》剥掉
+        assert season["author"] == AUTHOR
+        assert [e["ep_index"] for e in season["episodes"]] == [1, 2, 3]
+        assert [e["url"] for e in season["episodes"]] == [
+            f"{SEASON_URL}?p={n}" for n in (1, 2, 3)]
+        assert all(e["publish_time"] == 1700000000 for e in season["episodes"])
+
+        report = bs.backfill_series([SEASON_URL], gap=0)
+    finally:
+        for c in ctx:
+            c.stop()
+    assert report["series"] == 1
+    assert report["queued"] == 3
+    pending = _read_json(os.path.join(str(tmp_path), "pending.json"))
+    assert [p["url"] for p in pending] == [f"{SEASON_URL}?p={n}" for n in (1, 2, 3)]
+    first = pending[0]
+    assert first["title"].startswith("第01集_")
+    assert first["folder"] == f"{MONITOR_ROOT}/B站/{AUTHOR}/测试书课"
+    assert first["publish_time"] == 1700000000
+
+    # 对照：单P无合集 → 非系列（list_season_episodes 返回 None）
+    with mock.patch("videos.fetch._bili_get_video_info",
+                    return_value=_pages_info(pages=1, title="单P视频")):
+        assert bs.list_season_episodes(SEASON_URL) is None
+
+
+def test_author_override_files_under_lecturer(tmp_path):
+    """--author 覆盖：入队条目作者/标签/容器用讲师名（搬运课挂夏鹏本鹏名下）；
+    源 UP 不变（排除名单守卫仍按真实作者判定）。"""
+    reg = {**REGISTRY, "夏鹏本鹏": {"platform": "bilibili", "monitored": True,
+                                    "aliases": []}}
+    ctx = _common_patches(str(tmp_path), ep2_hit=False, info=_pages_info())
+    ctx.append(mock.patch("shared.routing.load_account_registry", return_value=reg))
+    for c in ctx:
+        c.start()
+    try:
+        report = bs.backfill_series([SEASON_URL], gap=0, author_override="夏鹏本鹏")
+    finally:
+        for c in ctx:
+            c.stop()
+    assert report["queued"] == 3
+    pending = _read_json(os.path.join(str(tmp_path), "pending.json"))
+    for p in pending:
+        assert p["author"] == "夏鹏本鹏"
+        assert p["tags"] == ["夏鹏本鹏"]
+        assert p["folder"] == f"{MONITOR_ROOT}/B站/夏鹏本鹏/测试书课"

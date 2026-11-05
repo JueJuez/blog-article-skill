@@ -53,7 +53,7 @@
 | 某篇笔记的源文本丢了，只想补源 | `scripts/fetch_bili_by_bvids.py` / `scripts/fetch_scys_by_ids.py` | `scys_batch_fetch.py` / `fetch_up_range.py`（会被 dedup 闸门跳过） |
 | 补齐某个 UP 主全部历史视频 | `scripts/list_up_videos.py --uid` → `scripts/run_with_env.py -- python scripts/fetch_up_range.py 1 N --uid ... --author ...` | 直接跑 `fetch_up_range.py`（不读 `.env`，cookie 取不到） |
 | 补齐生财有术某领域全部帖子 | `python scripts/launch_scys_backfill.py`（数小时任务） | 前台直跑（会话结束被回收） |
-| 补齐/重做某系列课整季 | `python scripts/backfill_series.py --series <名>` | ❌ `monitors/apply_pending_series.py`（文件已不存在） |
+| 补齐/重做某系列课整季 | `python scripts/backfill_series.py --url <系列任一集URL> [--author <名>]` | ❌ `monitors/apply_pending_series.py`（文件已不存在）；❌ `--series <名>`（无此参数，历史文档误记） |
 | 迁移期体检 / 清异常 | `python scripts/migrate_gate.py --vault <path> --scope=` + `--apply` | — |
 | 归档开源项目到项目库 | `python tools/project_import/assets/main.py "<repo url>"` | — |
 | 把一篇已有笔记出分享版 HTML | `python scripts/export_note_html.py "<md路径>"` | 见「2.1 分享版 HTML 出口」；新笔记分享不用这条（落盘时带 `share_html`） |
@@ -601,13 +601,21 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 
 ## 5. 系列课管线
 
-**入口**：`python scripts/backfill_series.py --series <名>`（清单外整季补齐）；
+**入口**：`python scripts/backfill_series.py --url <系列任一集URL> [--author <名>]`（点名整季补齐）；
 日常增量**无需手工跑**——单集随单篇队列消费（五步管线 `summarize_series_episode`）。
+支持两类系列：B站官方合集（ugc_season，跨 section 全局集号）；**无合集的单BV多分P课**
+（2026-11-06 分P兜底：series=视频标题剥整包《》，每P一条、url 带 `?p=N`、集号=P 号、
+publish_time 用视频级 pubdate；单P无合集仍判非系列）。`--author` 覆盖入队作者与归档容器
+（搬运课挂讲师名下，如 `--author 夏鹏本鹏`；series_exclude 守卫仍按源 UP 判定）。
+待抓登记（只登记课程、不追踪进度，进度以登记表/队列为准）：
+`notes/_scraped/xiapeng_book_courses_worklist.json`——歪哔巴布_ 搬运的夏鹏书课 5 门 78P
+（关键对话4P/超级沟通者12P/高效表达38P/向上社交18P/即兴表达6P），逐门补齐命令见该文件 usage。
 整季补齐入队时已带预计算 `prompt` + `generation_context`（`type_origin=auto`），
 `filter_pending.py` 会按同一口径刷新类型，并对 ≥10000 字的集数装配材料包；
 短集与时效/框架类集数仍单轮。
 长任务：`scripts/launch_backfill_series_detached.py`。
 **零件**：`summarize_series_episode`、`ensure_series_node`、`convert_series_to_hierarchy.py`。
+测试：`tests/test_backfill_series.py`（分P展开 + `--author` 覆盖）。
 
 ## 6. UP 主全量补齐管线（B站）
 
