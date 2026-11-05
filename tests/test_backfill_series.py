@@ -68,6 +68,22 @@ def _read_json(path) -> list:
         return json.load(f)
 
 
+
+def _fake_save_raw(content: str, title: str, tmp_dir: str) -> str:
+    """按 save_raw_content_to_file 真实行为落盘：4 行暂存头 + 正文（hash 口径回归的落点）。"""
+    from datetime import datetime
+    path = os.path.join(tmp_dir, f"raw_{abs(hash(title))}.md")
+    lines = ["> 原始文章内容（自动暂存）", f"> 标题：{title}",
+             f"> 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", "", "---", ""]
+    header = "\n".join(lines)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(header + content)
+    return path
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(header + content)
+    return path
+
+
 def _common_patches(tmp_dir: str, ep2_hit: bool, info: dict, fail_urls: set = None):
     """公共 mock 面：返回 (patch 上下文列表构造器, 待解包 mock 对象字典)。"""
     hit = {_ep_urls()[1]} if ep2_hit else set()
@@ -80,7 +96,8 @@ def _common_patches(tmp_dir: str, ep2_hit: bool, info: dict, fail_urls: set = No
         mock.patch("videos.fetch.fetch_transcript",
                    side_effect=lambda u: _fake_transcript(u, fail_urls)),
         mock.patch("articles.main.save_raw_content_to_file",
-                   return_value=os.path.join(tmp_dir, "x_raw.md")),
+                   side_effect=lambda content, title="", prefix="_raw_":
+                       _fake_save_raw(content, title, tmp_dir)),
         mock.patch("articles.dedup.batch_is_summarized", return_value=hit),
         mock.patch("shared.routing.load_account_registry", return_value=REGISTRY),
         mock.patch("shared.routing.load_node_registry", return_value={}),
@@ -264,3 +281,26 @@ def test_author_override_files_under_lecturer(tmp_path):
         assert p["author"] == "夏鹏本鹏"
         assert p["tags"] == ["夏鹏本鹏"]
         assert p["folder"] == f"{MONITOR_ROOT}/B站/夏鹏本鹏/测试书课"
+
+
+def test_entry_hash_covers_raw_file_content(tmp_path):
+    """hash 口径回归（2026-11-06 修）：backfill 入队条目的 source_sha256 必须覆盖
+    raw 文件**整文件内容**（含暂存头）——save_pending 回读整文件复算，按纯文本算
+    必报 PROVENANCE_MISMATCH（monitors 口径是落盘回读全文再 dispatch）。"""
+    ctx = _common_patches(str(tmp_path), ep2_hit=False, info=_pages_info())
+    for c in ctx:
+        c.start()
+    try:
+        report = bs.backfill_series([SEASON_URL], gap=0)
+    finally:
+        for c in ctx:
+            c.stop()
+    assert report["queued"] == 3
+    pending = _read_json(os.path.join(str(tmp_path), "pending.json"))
+    from prompts.provenance import validate_dispatch
+    for entry in pending:
+        validate_dispatch(entry)  # source_text=None → 回读 raw_file 整文件复算，不抛即过
+        assert entry["generation_context"]["prompt_sha256"] == entry["generation_context"]["prompt_sha256"]
+        with open(entry["raw_file"], encoding="utf-8") as f:
+            from prompts.provenance import text_hash
+            assert entry["generation_context"]["source_sha256"] == text_hash(f.read())

@@ -27,6 +27,8 @@ def main() -> int:
                     help="系列任一集 URL，可多次传入处理多个系列")
     ap.add_argument("--gap", type=float, default=None,
                     help="抓字幕间隔秒（默认读 BILI_GAP，缺省 30）")
+    ap.add_argument("--author", default="",
+                    help="透传 backfill_series --author：覆盖入队作者与归档账号（搬运课挂讲师名下）")
     ap.add_argument("--log", default="")
     args = ap.parse_args()
 
@@ -41,6 +43,8 @@ def main() -> int:
         cmd += ["--url", u]
     if args.gap is not None:
         cmd += ["--gap", str(args.gap)]
+    if args.author:
+        cmd += ["--author", args.author]
 
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     logf = open(log_path, "a", encoding="utf-8", buffering=1)

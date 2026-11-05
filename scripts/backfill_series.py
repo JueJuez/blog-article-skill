@@ -182,7 +182,12 @@ def _backfill_one(ep: dict, season_title: str, author: str, report: dict,
     raw_file = save_raw_content_to_file(text, title=ep_title)
     real_author = author or t_author or ""
     title = f"第{ep['ep_index']:02d}集_{ep_title}"
-    fields = dispatch_fields(title, text, "", "auto")
+    # hash 口径与 monitors._queue_pending_summary 对齐（2026-11-06 修）：raw 文件带
+    # 4 行暂存头，save_pending 回读的是整文件——按整文件内容算 source_sha256/
+    # 分类与篇幅，否则落盘必报 PROVENANCE_MISMATCH: source_sha256。
+    with open(raw_file, encoding="utf-8") as f:
+        stored_text = f.read()
+    fields = dispatch_fields(title, stored_text, "", "auto")
     entry = {
         "url": url,
         "title": title,
