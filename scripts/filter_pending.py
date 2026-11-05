@@ -85,7 +85,7 @@ def refresh_prompt(e: dict) -> str:
     return "refreshed" if changed else "kept"
 
 
-def distill_prepare(e: dict) -> str:
+def distill_prepare(e: dict, queue_path: str = "") -> str:
     """长源两阶段装配，默认开启，显式 `NOTE_DISTILL_DISPATCH=0` 可关闭。
 
     只有**已存在有效 pack** 的条目会被装配材料包块；短源/时效与框架类仍单轮。
@@ -104,7 +104,7 @@ def distill_prepare(e: dict) -> str:
         ROOT, "notes", "_meta", "distill_dispatch",
         "dispatch_%s.jsonl" % time.strftime("%Y%m%d"))
     try:
-        rep = DD.prepare_entry(e, log_path=log)
+        rep = DD.prepare_entry(e, log_path=log, queue_path=queue_path)
     except DD.PrepareIneligible as exc:
         if exc.decision.get("route") == "distill":
             if str(exc.reason).startswith("incomplete_coverage"):
@@ -145,16 +145,17 @@ def _run_queue(path: str, filt, refresh: bool = True, dry_run: bool = False) -> 
                 refreshed += 1
             elif r == "skipped":
                 skipped += 1
-    distill = {"prepared": 0, "fallback": 0, "already": 0, "stale": 0, "off": 0,
-               "stripped": 0, "incomplete": 0, "needs_distill": 0,
+    distill = {"prepared": 0, "sectioned": 0, "fallback": 0, "already": 0, "stale": 0,
+               "off": 0, "stripped": 0, "incomplete": 0, "needs_distill": 0,
                "stripped_needs_distill": 0}
     if refresh and not dry_run:
         for e in keep:
-            r = distill_prepare(e)
+            r = distill_prepare(e, queue_path=path)
             distill[r] = distill.get(r, 0) + 1
     # stripped 也要写回：条目里的失效材料包块被剥掉了，不落盘等于白剥
     if not dry_run and (dropped or refreshed or distill["prepared"] or distill["stale"]
-                        or distill["stripped"] or distill["stripped_needs_distill"]):
+                        or distill["stripped"] or distill["stripped_needs_distill"]
+                        or distill["sectioned"]):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(keep, f, ensure_ascii=False, indent=2)
     return {"kept": len(keep), "dropped": len(dropped),
@@ -163,6 +164,7 @@ def _run_queue(path: str, filt, refresh: bool = True, dry_run: bool = False) -> 
             "next_action": ("preview_only" if dry_run else
                             "distill_then_write" if any(distill[k] for k in
                              ("needs_distill", "stripped_needs_distill", "incomplete", "stale"))
+                            else "sectioned_write_then_save" if distill["sectioned"]
                             else "write_then_save"),
             "type_differences": differences, "dry_run": dry_run,
             "titles": [e.get("title", "") for e in keep]}

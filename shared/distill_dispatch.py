@@ -763,9 +763,70 @@ def _source_ref(entry: dict, source_text: str) -> dict:
 
 # ------------------------------------------------------------------ 单条装配
 
+def _prepare_sectioned(entry: dict, pack: dict, base_prompt: str, src: str,
+                       ref: dict, decision: dict, base_record: dict,
+                       n_blocks: int, log_path: str, store_dir: str = "",
+                       dry_run: bool = False, queue_path: str = "") -> dict:
+    """多块 pack 的分节写作装配（DECISION-20261105，shared/sectioned_write.py）。
+
+    幂等：generation_context.write_mode == "sectioned" 且任务目录 manifest 仍同版
+    （装配版本 + 源 hash + 提炼契约 hash）→ already_prepared，不重装。
+    条目 prompt = 派工说明（指向任务目录）；全量段材料在 manifest 管辖的文件里。
+    """
+    from shared import sectioned_write as SW
+    if len(SW.group_sections(pack)) < 2:
+        return None          # 条数不足一段以上：回单发（pack_only 自带统稿段），不分节
+    gc = entry.get("generation_context") or {}
+    tasks_dir = str(gc.get("section_tasks_dir") or "")
+    if gc.get("write_mode") == "sectioned":
+        manifest = SW.load_section_manifest(tasks_dir)
+        if SW.manifest_is_current(manifest, pack.get("source_sha256") or "", pack):
+            log_dispatch({**base_record, "status": "already_prepared",
+                          "write_mode": "sectioned", "tasks_dir": tasks_dir,
+                          "source_sha256": _text_hash(src)}, log_path)
+            return {"status": "already_prepared", "route": "distill", "entry": entry,
+                    "decision": decision}
+    out_dir = tasks_dir if (tasks_dir and os.path.isdir(tasks_dir)) else SW.tasks_dir_for(
+        str(entry.get("url") or ""), src)
+    manifest = SW.emit_section_write_tasks(entry, pack, src, base_prompt, out_dir,
+                                           source_ref=ref, queue_path=queue_path,
+                                           dry_run=dry_run)
+    instruction = SW.orchestrator_prompt(manifest, out_dir)
+    _apply_prompt(entry, instruction, updates={
+        "write_mode": "sectioned",
+        "section_tasks_dir": out_dir,
+        "sections_count": len(manifest.get("sections") or []),
+        "distill_pack_key": pack.get("url_key") or "",
+        "distill_pack_source_sha256": pack.get("source_sha256") or "",
+        "distill_prompt_sha256": pack.get("distill_prompt_sha256") or "",
+        "distill_input_mode": "sectioned_tasks",
+        "distill_workflow": "distill_section_write",
+        "distill_postprocess": "mechanical_only",
+        "distill_chunks": len(manifest.get("sections") or []),
+        "distill_source_path": ref["path"],
+        "distill_source_lines": ref["lines"],
+        "distill_synthesis": True,
+    }, dry_run=dry_run)
+    log_dispatch({**base_record, "status": "prepared_sectioned" if not dry_run
+                  else "would_prepare_sectioned",
+                  "source_sha256": _text_hash(src),
+                  "pack_key": pack.get("url_key") or "",
+                  "blocks_removed": n_blocks,
+                  "tasks_dir": out_dir,
+                  "sections": [{"index": s["index"], "range": s["range"],
+                                "items": s["items"], "prompt_chars": s["prompt_chars"]}
+                               for s in manifest.get("sections") or []],
+                  "synthesis_deferred": manifest.get("synthesis_deferred"),
+                  "dispatch_prompt_sha256": _text_hash(instruction)}, log_path)
+    return {"status": "prepared" if not dry_run else "would_prepare", "route": "distill",
+            "entry": entry, "decision": decision, "pack": pack,
+            "write_mode": "sectioned"}
+
+
 def prepare_entry(entry: dict, store_dir: str = "", log_path: str = "",
                   source_text: "str | None" = None, dry_run: bool = False,
-                  pack_style: str = "", dedupe_items: bool = False) -> dict:
+                  pack_style: str = "", dedupe_items: bool = False,
+                  queue_path: str = "") -> dict:
     """给单条队列条目装配完整材料包（包块 + 未选区间附录，F2）；不适用时抛
     `PrepareIneligible`（见 `exc.stripped`）。
 
@@ -851,6 +912,15 @@ def prepare_entry(entry: dict, store_dir: str = "", log_path: str = "",
 
     ref = _source_ref(entry, src)
     style = pack_style or resolved_pack_style()
+    cov = pack.get("coverage") or {}
+    # DECISION-20261105：>40k（多块提炼源）写作端走分节写作——段 prompt + 统稿
+    # 落任务目录，条目只带派工说明；单发全量 prompt 对该规模实测丢整段级 P1。
+    if int(cov.get("chunk_count") or 1) > 1:
+        rep = _prepare_sectioned(entry, pack, base_prompt, src, ref, decision,
+                                 base_record, n_blocks, log_path, store_dir,
+                                 dry_run=dry_run, queue_path=queue_path)
+        if rep is not None:
+            return rep
     cost = measure_assembly(base_prompt, pack, style=style, dedupe=dedupe_items,
                             source_ref=ref)
     appendix = render_uncovered_appendix(pack, src)
@@ -874,6 +944,7 @@ def prepare_entry(entry: dict, store_dir: str = "", log_path: str = "",
         "distill_source_path": ref["path"],
         "distill_source_lines": ref["lines"],
         "distill_synthesis": bool(cost["needs_synthesis"]),
+        "write_mode": "single_shot",
     }, dry_run=dry_run)
     log_dispatch({**base_record, "status": "prepared" if not dry_run else "would_prepare",
                   "source_sha256": _text_hash(src),
@@ -966,7 +1037,7 @@ def single_entry_handoff(entry: dict, source_text: "str | None" = None,
         return {}
     try:
         rep = prepare_entry(entry, store_dir=store_dir, log_path=log_path,
-                            source_text=src)
+                            source_text=src, queue_path=path)
     except PrepareIneligible as exc:
         try:
             _write_entry_queue(path, entry)
@@ -1007,7 +1078,8 @@ def _apply_prompt(entry: dict, new_prompt: str, updates: "dict | None" = None,
         for k in ("distill_pack_key", "distill_pack_source_sha256", "distill_prompt_sha256",
                   "distill_input_mode", "distill_pack_style", "distill_chunks",
                   "distill_source_path", "distill_source_lines", "distill_synthesis",
-                  "distill_workflow", "distill_postprocess"):
+                  "distill_workflow", "distill_postprocess",
+                  "write_mode", "section_tasks_dir", "sections_count"):
             gc.pop(k, None)
     gc.update(updates or {})
     entry["generation_context"] = gc
@@ -1025,7 +1097,8 @@ def prepare_queue_entry(queue_path: str, url: str, store_dir: str = "", log_path
         raise KeyError(f"队列里没有该 url：{url}")
     try:
         rep = prepare_entry(entries[idx], store_dir=store_dir, log_path=log_path,
-                            source_text=source_text_override, dry_run=dry_run)
+                            source_text=source_text_override, dry_run=dry_run,
+                            queue_path=queue_path)
     except PrepareIneligible as exc:
         # 剥过包就得分条目已变写回，否则失效包块会留到下一轮被继续消费
         if exc.stripped and not dry_run:
@@ -1283,7 +1356,8 @@ def prepare_queue(queue_path: str, store_dir: str = "", log_path: str = "",
     changed = False
     for e in entries if isinstance(entries, list) else []:
         try:
-            rep = prepare_entry(e, store_dir=store_dir, log_path=log_path, dry_run=dry_run)
+            rep = prepare_entry(e, store_dir=store_dir, log_path=log_path,
+                                dry_run=dry_run, queue_path=queue_path)
         except PrepareIneligible as exc:
             result["fallback"].append({"url": e.get("url", ""), "reason": exc.reason,
                                        "stripped": exc.stripped})
@@ -1332,7 +1406,8 @@ def prepare_batch_entries(queue_path: str, urls: "list | tuple", store_dir: str 
             continue
         try:
             rep = prepare_entry(entries[idxs[0]], store_dir=store_dir,
-                                log_path=log_path, dry_run=dry_run)
+                                log_path=log_path, dry_run=dry_run,
+                                queue_path=queue_path)
         except PrepareIneligible as exc:
             result["fallback"].append({"url": url, "reason": exc.reason,
                                        "stripped": exc.stripped})
