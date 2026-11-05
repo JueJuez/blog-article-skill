@@ -6,6 +6,8 @@ auto重算type，manual保留；legacy不改，类型建议差异进入报告。
 两阶段默认开启（`NOTE_DISTILL_DISPATCH=0` 可关闭）：刷新后装配有效材料包；合格源无包
 报告 needs_distill，编排方先走 distill_prepare.py，不将其当作单轮已就绪。写作后直接走
 现有机械/内容门禁与保存入口，不默认模型核对或补稿。
+多块源（>40k，`chunk_count>1` 且 ≥2 段）自动装配分节写作任务，报
+`sectioned_write_then_save`：按条目 prompt 的派工说明逐段写作→统稿→落盘（DECISION-20261105）。
 """
 import json
 import os

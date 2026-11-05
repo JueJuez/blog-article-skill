@@ -15,7 +15,7 @@
 | 看路由 | `--plan` | 不写任何文件 |
 | 派提炼 | `--emit --out DIR` | `DIR/<url_key>_distill.txt` + `DIR/manifest.json` |
 | 回收 | `--ingest --dir DIR` | 校验通过才落 `notes/_meta/distill_packs/<url_key>.json` |
-| 装配 | `--prepare` | 队列条目 prompt + generation_context（`--dry-run` 只报告） |
+| 装配 | `--prepare` | 队列条目 prompt + generation_context；多块源自动落分节写作任务（`notes/_meta/write_dispatch/`），报告 `sectioned` 计数（`--dry-run` 只报告） |
 
 ## 口径（不要在这里重新发明）
 
@@ -110,6 +110,7 @@ def main(argv=None) -> int:
                                             store_dir=args.store_dir, log_path=log_path,
                                             dry_run=args.dry_run)
             report["prepare"] = {"prepared": len(prep["prepared"]),
+                                 "sectioned": len(prep.get("sectioned") or []),
                                  "already": len(prep["already"]),
                                  "stale": len(prep["stale"]),
                                  "fallback": len(prep["fallback"]),
@@ -126,7 +127,9 @@ def main(argv=None) -> int:
         res = DD.prepare_queue(queue, store_dir=args.store_dir, log_path=log_path,
                                dry_run=args.dry_run)
         stripped = len([f for f in res["fallback"] if f.get("stripped")])
-        report["prepare"] = {"prepared": len(res["prepared"]), "already": len(res["already"]),
+        report["prepare"] = {"prepared": len(res["prepared"]),
+                             "sectioned": len(res.get("sectioned") or []),
+                             "already": len(res["already"]),
                              "stale_stripped": len(res["stale"]),
                              "fallback_stripped": stripped,
                              "fallback": len(res["fallback"]), "dry_run": args.dry_run,

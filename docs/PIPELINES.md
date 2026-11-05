@@ -80,6 +80,8 @@
   最后读队列 JSON 中装配后的 prompt 写作；
 - `distill_status=prepared|already_prepared` / `distill_next_action=write`：有效 pack 已在库，
   直接读队列 JSON 的 `prompt`/`generation_context`，默认不再读原文全文。
+  `distill_write_mode=sectioned`（>40k 多块源）时，`prompt` 是分节派工说明：逐段写作（并发 ≤2）→
+  统稿 → `save_pending`，任务文件在 `generation_context.section_tasks_dir`。
 不适用源（短源、时效/框架类源、无 URL 的粘贴或纯本地输入、源不可读、`NOTE_DISTILL_DISPATCH=0`）
 保持原单轮。路由判据只看「信息半衰期/可沉淀性」，不含可调数值阈值；旧的两道数字闸已于
 2026-10-29 删除（见[门禁审计决策](decisions/DECISION-20261029-gate-audit.md)）。成稿仍经本节登记的
@@ -542,6 +544,14 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 落盘侧不变：`save_pending.py` 仍按 `raw_file` 磁盘原文做 `source_sha256` 对账，
 公共门禁的比对依据是完整同版源，不以包替换；保存成功才登记/清队列，失败保留候选按原上限修订。
 
+**分节写作模式（>40k 多块源，DECISION-20261105 起接线）**：`generation_context.write_mode == "sectioned"`
+的条目**不再是单发全量 prompt**——`prepare_entry` 把写作装配成逐段任务落在 `notes/_meta/write_dispatch/<url_key>/`
+（`S<k>_prompt.txt`、`SYNTH_brief.txt`、`base_prompt.txt`、`manifest.json`，manifest 做幂等闸），
+条目 `prompt` 是派工说明。执行：逐段派写作子 Agent（并发 ≤2，读段 prompt、写 `drafts/S<k>.md`）→
+统稿子 Agent（base + SYNTH_brief + 段稿 → `drafts/final.md`）→ `save_pending.py` 落盘。
+≤40k 单块源维持单发；多块但素材不足 2 段也回单发。段 prompt 与单发共用同一 base 契约（逐字节），
+只把材料按话题分段并加责任分区段；统稿保留段稿内容、只做接缝与速览。A/B 证据 `notes/_meta/eval/20261105-42k-ab/`。
+
 **当前默认：提炼 → 写作 → 机械/内容门禁 → 落盘**（[用户确认的生效决定](decisions/DECISION-20261029-distill-write-default.md)）：
 1. `python scripts/filter_pending.py` 先清已总结项并刷新派工。`NOTE_DISTILL_DISPATCH` 默认开启，显式 `0` 可关闭；
    沿用现有 ≥10k 长度成本边界、内容类型路由（`shared/source_types.py`）与原分块；旧「数字密集/高数字量」熔断已于 2026-10-29 删除。
@@ -549,7 +559,8 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
    `python scripts/distill_prepare.py --queue <monitors|scys|JSON路径> --emit --out <任务目录>`，派提炼 Agent，
    然后 `--queue <同队列> --ingest --dir <任务目录> --prepare`。只装配本批回收成功项；失败/缺块不硬推进，不把缺包当单轮。
    已有同版有效 pack 则直接复用，不重跑提炼。
-3. 写作 Agent 消费装配后的完整 prompt（包内原文 + 未选区间附录），完成后直接执行本节原 `save_pending.py`。
+3. 写作 Agent 消费装配后的完整 prompt（包内原文 + 未选区间附录），完成后直接执行本节原 `save_pending.py`；
+   `write_mode=sectioned` 条目按上面「分节写作模式」逐段+统稿执行，不把段 prompt 拼成一次调用。
    新 `generation_context` 记 `distill_workflow=distill_write`、`distill_postprocess=mechanical_only`；
    旧流程声明会重装并刷新写作 prompt hash。作者在同次写作中的自检保留，不另起核对 Agent。
    单篇/单视频的一次性队列同样适用：`python scripts/save_pending.py --queue <JSON路径> --key <url> --file <稿>`。

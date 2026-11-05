@@ -20,6 +20,10 @@
    契约）不进写作 prompt。
 3. **版本绑定**：源 hash 或提炼契约（prompt）hash 失配、pack 机械校验不通过 → 不消费，
    该篇降级单轮，不阻塞批次（§9.6：换源/改稿后旧提炼不能当有效交接）。
+   多块 pack（`coverage.chunk_count>1`，即 >40k 源）且能切出 ≥2 段时，`prepare_entry`
+   改走**分节写作**（`shared/sectioned_write.py`，DECISION-20261105）：段 prompt + 统稿
+   任务落 `notes/_meta/write_dispatch/<url_key>/`，条目 prompt = 派工说明
+   （`write_mode=sectioned`）；单块/不足 2 段仍走上面的 pack_only 单发。
 4. **留痕**：路由、回退原因、源/prompt hash 全部可写 JSONL；`log_path` 为空则不写
    （测试与只读核对不得污染生产目录）。
 """
@@ -1059,6 +1063,7 @@ def single_entry_handoff(entry: dict, source_text: "str | None" = None,
         "distill_status": rep.get("status", ""),
         "distill_queue": path,
         "distill_next_action": "write",
+        "distill_write_mode": (entry.get("generation_context") or {}).get("write_mode", ""),
         "prompt": entry.get("prompt", ""),
         "generation_context": entry.get("generation_context") or {},
         "distill_save": _entry_save_payload(path, url),
@@ -1352,7 +1357,7 @@ def prepare_queue(queue_path: str, store_dir: str = "", log_path: str = "",
                   dry_run: bool = False) -> dict:
     """批量装配：逐条尝试，不适用的降级单轮并留痕，不阻塞。"""
     entries = json.load(open(queue_path, encoding="utf-8"))
-    result = {"prepared": [], "already": [], "stale": [], "fallback": []}
+    result = {"prepared": [], "sectioned": [], "already": [], "stale": [], "fallback": []}
     changed = False
     for e in entries if isinstance(entries, list) else []:
         try:
@@ -1371,7 +1376,7 @@ def prepare_queue(queue_path: str, store_dir: str = "", log_path: str = "",
             bucket = "stale"      # 旧包块失效被剥掉 → 该篇回单轮，队列需要写回
             changed = True
         else:
-            bucket = "prepared"
+            bucket = "sectioned" if rep.get("write_mode") == "sectioned" else "prepared"
             changed = True
         result[bucket].append({"url": e.get("url", "")})
     if changed and not dry_run:
@@ -1396,8 +1401,8 @@ def prepare_batch_entries(queue_path: str, urls: "list | tuple", store_dir: str 
         u = e.get("url", "") or ""
         if u:
             by_url.setdefault(u, []).append(i)
-    result = {"prepared": [], "already": [], "stale": [], "fallback": [],
-              "not_in_queue": []}
+    result = {"prepared": [], "sectioned": [], "already": [], "stale": [],
+              "fallback": [], "not_in_queue": []}
     changed = False
     for url in urls:
         idxs = by_url.get(url)
@@ -1418,6 +1423,9 @@ def prepare_batch_entries(queue_path: str, urls: "list | tuple", store_dir: str 
             result["already"].append(url)
         elif rep["status"] == "stale_stripped":
             result["stale"].append(url)
+            changed = True
+        elif rep.get("write_mode") == "sectioned":
+            result["sectioned"].append(url)
             changed = True
         else:
             result["prepared"].append(url)
