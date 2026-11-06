@@ -199,6 +199,31 @@ def _line_count(source_text: str) -> int:
     return len((source_text or "").split("\n"))
 
 
+RAW_HEADER_MARKER = "原始文章内容（自动暂存）"
+
+
+def leading_header_end(lines: list) -> int:
+    """raw 暂存头行数（单一真源：chunk 规划与 coverage 完整性判定共用）。
+
+    只有首行带 `RAW_HEADER_MARKER` 才认定为系统头——不带标记的普通引用块是正文。
+    暂存头不进核心提炼区间（2026-11-05），所以「完整覆盖」的起点是
+    `leading_header_end(lines) + 1`，不再是 1。
+    """
+    if (not lines or not str(lines[0]).lstrip().startswith(">")
+            or RAW_HEADER_MARKER not in str(lines[0])):
+        return 0
+    i = 0
+    while i < len(lines) and str(lines[i]).lstrip().startswith(">"):
+        i += 1
+    if i < len(lines) and not str(lines[i]).strip():
+        i += 1
+    if i < len(lines) and str(lines[i]).strip() == "---":
+        i += 1
+        if i < len(lines) and not str(lines[i]).strip():
+            i += 1
+    return i
+
+
 def _range_union(ranges: list) -> list:
     """把若干 [起,止] 合并成升序不重叠区间（空区间列表原样返回空）。"""
     valid = sorted((int(a), int(b)) for a, b in ranges if a <= b)
@@ -479,7 +504,10 @@ def validate_pack(pack: dict, source_text: str) -> dict:
                 continue
             valid.append((rng[0], rng[1]))
         if cov.get("complete") and valid:
-            cur, holes = 0, []
+            # 空洞检查的起点同样对齐「暂存头之后」（2026-11-06 修）：暂存头 1..head
+            # 不属于内容，声称完整时只要求覆盖 [head+1, n_lines]。
+            cur = leading_header_end((source_text or "").split("\n"))
+            holes = []
             for a, b in sorted(valid):
                 if a > cur + 1:
                     holes.append([cur + 1, a - 1])
@@ -664,8 +692,12 @@ def merge_chunk_packs(*, title: str, url: str, source_text: str,
 
     n_lines = _line_count(source_text)
     union = _range_union(ranges)
-    # `_range_union` 会把重叠/相邻区间并成一段：合并后仍是单段且首尾贴边 = 真覆盖全文
-    complete = bool(union) and len(union) == 1 and union[0][0] == 1 and union[0][1] == n_lines
+    # `_range_union` 会把重叠/相邻区间并成一段：合并后仍是单段且首尾贴边 = 真覆盖全文。
+    # 首行边界对齐「暂存头之后」（2026-11-06 修）：暂存头不进核心区间后起点不是 1，
+    # 原按 1 判定会让所有带暂存头的源永远 complete=False、无法形成统稿材料。
+    expected_start = leading_header_end((source_text or "").split("\n")) + 1
+    complete = (bool(union) and len(union) == 1
+                and union[0][0] == expected_start and union[0][1] == n_lines)
     if not ranges:
         notes_out.append("未记录分块行区间，无法声明完整覆盖")
     declared = sorted(chunk_totals)

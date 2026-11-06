@@ -284,3 +284,68 @@ class TestIngestChunks:
         # N2 起先由「核心区间」门拦（越界行必然越出核心），validate_pack 的越界检查仍兜底
         assert any(("越界" in m or "核心区间" in m)
                    for it in res["failed"] for m in it["issues"])
+
+
+class TestRawHeaderCoverage:
+    """2026-11-06 回归：raw 暂存头不进核心区间后，「完整覆盖」起点是暂存头之后。
+
+    旧判定把起点写死为第 1 行，导致所有带暂存头的源（生产 raw 全带）永远
+    complete=False → coverage_issues 拒收 → 两阶段管线整条走不通。
+    """
+
+    HEADER = ("> 原始文章内容（自动暂存）\n> 标题：课程\n"
+              "> 时间：2026-11-06 02:42:52\n\n---\n\n")
+
+    def _src_with_header(self, body: str) -> str:
+        return self.HEADER + body
+
+    def test_leading_header_end_single_source_of_truth(self):
+        src = self._src_with_header("正文第一行\n正文第二行")
+        assert DP.leading_header_end(src.split("\n")) == 6
+        # 无标记的普通引用块不当头
+        assert DP.leading_header_end(["> 引用一句话", "正文"]) == 0
+
+    def test_merge_with_header_is_complete(self):
+        src = self._src_with_header(_big_source())
+        chunks = DD.plan_chunks(src)
+        assert len(chunks) >= 2
+        parts = [{"chunk": c, "parsed": _parsed(c["index"], c["core_start_line"], "i2"),
+                  "prompt_sha256": "h%d" % c["index"]} for c in chunks]
+        pack = DP.merge_chunk_packs(title="T", url="eval://s9/hdr", source_text=src,
+                                    distill_prompt_sha256="x", parts=parts)
+        assert pack["coverage"]["complete"] is True
+        assert DP.coverage_issues(pack) == []
+
+    def test_single_chunk_with_header_ingest_is_complete(self, tmp_path):
+        from prompts.provenance import text_hash
+        src = self._src_with_header("\n".join(f"第{i}段：{_TALK}" for i in range(1, 200)))
+        src_lines = src.split("\n")
+        n = len(src_lines)
+        head = DP.leading_header_end(src_lines)
+        assert head == 6
+        key = "hdr001"
+        src_path = tmp_path / "source.md"
+        src_path.write_text(src, encoding="utf-8")
+        d = tmp_path / "in"
+        d.mkdir()
+        chunk = {"index": 1, "total": 1, "start_line": 1, "end_line": n,
+                 "core_start_line": head + 1, "core_end_line": n, "context_lines": 0}
+        name = DD.chunk_filename(key, chunk)
+        open(d / name, "w", encoding="utf-8").write(DD.render_chunk_prompt("T", src, chunk))
+        json.dump({"contract_version": DT.CONTRACT_VERSION,
+                   "tasks": [{"url": "eval://s9/hdr", "url_key": key, "title": "T",
+                              "source_path": str(src_path), "source_sha256": text_hash(src),
+                              "contract_version": DT.CONTRACT_VERSION,
+                              "schema_version": DP.SCHEMA_VERSION,
+                              "distill_prompt_sha256": "h1",
+                              "source_chars": len("".join(src.split())),
+                              "task_file": name, "chunk": chunk}],
+                   "skipped": []},
+                  open(d / "manifest.json", "w", encoding="utf-8"), ensure_ascii=False)
+        json.dump(_parsed(1, head + 1), open(d / f"{key}.json", "w", encoding="utf-8"),
+                  ensure_ascii=False)
+        res = DD.ingest_distill_results(str(d), store_dir=str(tmp_path / "packs"))
+        assert len(res["saved"]) == 1, res["failed"]
+        saved = json.load(open(res["saved"][0]["pack"], encoding="utf-8"))
+        assert saved["coverage"]["complete"] is True
+        assert saved["coverage"]["processed_ranges"] == [[head + 1, n]]

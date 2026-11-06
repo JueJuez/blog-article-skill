@@ -564,27 +564,12 @@ def _pack_units(flat: list, max_chars: int) -> list:
     return chunks
 
 
-_RAW_HEADER_MARKER = "原始文章内容（自动暂存）"
+_RAW_HEADER_MARKER = DP.RAW_HEADER_MARKER
 
 
 def _leading_header_end(lines: list) -> int:
-    """raw 暂存头行数：`> 原始文章内容（自动暂存）` 引用块 + 紧随的 `---` 分隔（含尾随空行）。
-
-    只有带此标记才认定为系统头——不带标记的普通引用块是正文，不误伤。
-    返回 0 表示无暂存头。
-    """
-    if not lines or not lines[0].lstrip().startswith(">") or _RAW_HEADER_MARKER not in lines[0]:
-        return 0
-    i = 0
-    while i < len(lines) and lines[i].lstrip().startswith(">"):
-        i += 1
-    if i < len(lines) and not lines[i].strip():
-        i += 1
-    if i < len(lines) and lines[i].strip() == "---":
-        i += 1
-        if i < len(lines) and not lines[i].strip():
-            i += 1
-    return i
+    """raw 暂存头行数（单一真源在 `shared.distill_pack.leading_header_end`）。"""
+    return DP.leading_header_end(lines)
 
 
 def plan_chunks(source_text: str, max_chars: int = CHUNK_MAX_CHARS,
@@ -1325,8 +1310,13 @@ def ingest_distill_results(in_dir: str, store_dir: str = "") -> dict:
             start = chunk.get("core_start_line") or chunk.get("start_line")
             end = chunk.get("core_end_line") or chunk.get("end_line")
             ranges = [[int(start), int(end)]] if start and end else None
-            n_lines = len(src.split("\n"))
-            complete = bool(ranges) and ranges[0][0] == 1 and ranges[0][1] == n_lines
+            src_lines = src.split("\n")
+            n_lines = len(src_lines)
+            # 完整覆盖的起点 = 暂存头之后的首行（2026-11-06 修）：暂存头不进核心
+            # 区间后核心起点不是 1，原按 1 判定会让单块源永远 complete=False。
+            expected_start = DP.leading_header_end(src_lines) + 1
+            complete = (bool(ranges) and ranges[0][0] == expected_start
+                        and ranges[0][1] == n_lines)
             pack = DP.build_pack(title=grp["title"], url=grp["url"], source_text=src,
                                  distill_prompt_sha256=prompt_hash(grp["title"], src),
                                  parsed=parts[0]["parsed"],
