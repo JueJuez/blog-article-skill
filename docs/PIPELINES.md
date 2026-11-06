@@ -607,6 +607,11 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 （2026-11-06 分P兜底：series=视频标题剥整包《》，每P一条、url 带 `?p=N`、集号=P 号、
 publish_time 用视频级 pubdate；单P无合集仍判非系列）。`--author` 覆盖入队作者与归档容器
 （搬运课挂讲师名下，如 `--author 夏鹏本鹏`；series_exclude 守卫仍按源 UP 判定）。
+**分P集的无 CC 兜底（2026-11-06 修）**：ASR 源完整性闸门（本地音频覆盖率 ≥90%）必须拿
+**该 P 自己的 `pages[].duration`** 比对，不能用 view API 顶层 `duration`——后者是全部 P 之和
+（高效表达 38P 合计 61975s），拿它比单集会必然误判「源不完整」而跳过 ASR 并累计失败转人工。
+单一真源 `videos/asr.py:_episode_expect_duration`（`?p=N` → 该 P 时长，取不到才退回总时长），
+回归 `tests/test_asr_page_duration.py`。
 待抓登记（只登记课程、不追踪进度，进度以登记表/队列为准）：
 `notes/_scraped/xiapeng_book_courses_worklist.json`——歪哔巴布_ 搬运的夏鹏书课 5 门 78P
 （关键对话4P/超级沟通者12P/高效表达38P/向上社交18P/即兴表达6P），逐门补齐命令见该文件 usage。

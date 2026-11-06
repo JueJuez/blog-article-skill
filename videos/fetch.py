@@ -416,7 +416,10 @@ def _bili_get_video_info(bvid: str) -> Optional[Dict]:
         if data.get("code") == 0:
             d = data["data"]
             pages = [
-                {"cid": p["cid"], "page": p.get("page", i + 1), "part": p.get("part", "")}
+                {"cid": p["cid"], "page": p.get("page", i + 1), "part": p.get("part", ""),
+                 # 单集时长（秒，2026-11-06 补）：分P 课程的顶层 duration 是**全部 P 之和**，
+                 # ASR 侧「本地音频 vs 该集时长」的覆盖率校验只能靠这里，缺失会误杀单集。
+                 "duration": int(p.get("duration") or 0)}
                 for i, p in enumerate(d.get("pages", []))
             ]
             return {

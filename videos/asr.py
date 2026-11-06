@@ -1093,6 +1093,30 @@ def transcribe_file(path: str, model_size: str = "medium",
         _cleanup(tmpdir)
 
 
+def _episode_expect_duration(info: dict, url: str) -> float:
+    """本次要转写的**这一集**的时长（秒），用于源完整性（覆盖率 ≥90%）校验。
+
+    单 BV 多分P 课程（系列课分P兜底，2026-11-06）里，view API 的顶层 `duration` 是
+    **全部 P 之和**——高效表达 38P 合计 61975s，而单集只有 1662s。拿总和跟单集音频比，
+    覆盖率闸门必然误判「源不完整」而跳过 ASR（2026-11-06 实踩：该课 P24 无 CC，被判
+    「仅覆盖 3%」，三次尝试全部失败）。故优先取该 P 自己的 `pages[].duration`，
+    取不到（老信息结构/单P视频/接口没给）才退回顶层总时长。
+    """
+    total = float(info.get("duration") or 0)
+    try:
+        q = _urlparse.parse_qs(_urlparse.urlparse(url or "").query)
+        page_no = int((q.get("p") or ["0"])[0] or 0)
+    except (ValueError, TypeError):
+        return total
+    if page_no <= 0:
+        return total
+    for p in info.get("pages") or []:
+        if int(p.get("page") or 0) == page_no:
+            dur = float(p.get("duration") or 0)
+            return dur or total
+    return total
+
+
 def transcribe_video(url: str, lang: str = "zh",
                      model_size: str = "medium",
                      device: str = "auto",
@@ -1137,7 +1161,7 @@ def transcribe_video(url: str, lang: str = "zh",
             if info:
                 title = info.get("title", "")
                 author = info.get("author", "")
-                expect_dur = float(info.get("duration") or 0)
+                expect_dur = _episode_expect_duration(info, url)
                 # 判据复用 fetch 的单一实现（2026-09-20）：此前此处内联了同一表达式，
                 # 但漏掉 is_charging_arc 兜底 → 与 bili_is_charging_exclusive 语义分叉。
                 # 本变量只用于把日志/失败原因写准，不参与裁决（硬闸门是下面的 90% 覆盖率）。
