@@ -53,6 +53,7 @@
 | 某篇笔记的源文本丢了，只想补源 | `scripts/fetch_bili_by_bvids.py` / `scripts/fetch_scys_by_ids.py` | `scys_batch_fetch.py` / `fetch_up_range.py`（会被 dedup 闸门跳过） |
 | 补齐某个 UP 主全部历史视频 | `scripts/list_up_videos.py --uid` → `scripts/run_with_env.py -- python scripts/fetch_up_range.py 1 N --uid ... --author ...` | 直接跑 `fetch_up_range.py`（不读 `.env`，cookie 取不到） |
 | 补齐生财有术某领域全部帖子 | `python scripts/launch_scys_backfill.py`（数小时任务） | 前台直跑（会话结束被回收） |
+| 补齐某播客全部单集（小宇宙/声湃） | `python scripts/build_podcast_worklist.py` → `python scripts/launch_podcast_backfill_detached.py`（详见 §7.5） | 直接跑 `fetch_podcast_episodes.py` 前台直跑（会话结束被回收） |
 | 补齐/重做某系列课整季 | `python scripts/backfill_series.py --url <系列任一集URL> [--author <名>]` | ❌ `monitors/apply_pending_series.py`（文件已不存在）；❌ `--series <名>`（无此参数，历史文档误记） |
 | 迁移期体检 / 清异常 | `python scripts/migrate_gate.py --vault <path> --scope=` + `--apply` | — |
 | 归档开源项目到项目库 | `python tools/project_import/assets/main.py "<repo url>"` | — |
@@ -647,6 +648,55 @@ dry-run 默认，--apply 迁移并回写 summary_registry）。
 - 存量重抓 `scripts/feishu_ext_refetch.py` + `scripts/refetch_feishu_ext_batch.py`（飞书外链全文重抓 / 批量版；⚠️ URL 取 `<a href>` 或 `_ext` 文件头完整版，正文显示文本带 `...` 会 404）。
 - ⚠️ **该脚本成功门槛只有 ≥300 字** —— 抓一半也会打绿勾（妙记 bug 因此藏了一年）。已加行数哨兵 `THIN_LINES=30`（healthy 文件最少 69 行、中位 182 行，而 bug 态仅 4 行），低于则在结尾汇总告警；**不阻断生产，靠它把同类问题暴露出来**。
 - 🔴 真死源（飞书返回「页面不存在」且 URL 与原帖 `<a href>` 一致、三变体均 404）**直接放弃，不要反复重试**；区分方法与判据见 [决策记录](../docs/decisions/) 与 `memory/2026-10-26.md`。
+
+## 7.5 播客全量补齐管线（小宇宙/声湃 · 2026-11-28 建立，《不太保险》首跑）
+
+**适用源**：小宇宙播客（音频托管在声湃 wavpub 的节目）。首跑对象《不太保险》
+（王德福/汤圆，131 期）：`pid 6674b283b6a84127293aa989`。
+
+**为什么两条数据源**：小宇宙页面无公开分页 API（SSR 只给最新 15 集，签名墙不走）；
+Apple Podcasts RSS（`proxy.wavpub.com/noninsurance.xml`）有 131 期全量元数据，但
+2024-06~2026-10 的 enclosure 直链（tk.wavpub.com WPDL_*）已 404；声湃托管站
+（hosting.wavpub.cn/noninsurance，WordPress）的节目页有 cdn2 音频直链（EP01-EP116
++ SP 番外）。两者按**标题锚定**对账——托管站 slug 编号有漂移（SP07 的 slug 是
+`ep09-一周年`，按 slug 编号键控会与真 EP09 碰撞、串集，2026-11-28 实踩后改标题匹配）。
+
+**三步链**：
+1. `python scripts/build_podcast_worklist.py` —— RSS + 托管站 sitemap → 对账 →
+   `notes/_scraped/xyz_podcast/worklist.json`（131 项，含 download_url/note_url）。
+2. `python scripts/launch_podcast_backfill_detached.py` —— DETACHED 启动
+   `scripts/fetch_podcast_episodes.py`（Phase A）：逐集下载音频 → 本地 ASR
+   （`videos.asr.transcribe_audio_chunked`，>30min 静音切段并发）→ 转写 JSON
+   （`notes/_scraped/xyz_podcast/<no:03d>.json`）→ 调 `videos.summarize_video`
+   转写文本直喂（真实 URL + 发布时间）→ FORCE_AGENT_MODE 降级 → raw 落盘 +
+   一次性队列登记（needs_distill）。断点续跑（转写 JSON 存在即跳过）、失败账本
+   `_tmp/xyz_meta/phase_a_progress.jsonl`、ASR 失败自动重试一次、主 URL 404 回退
+   RSS 直链。约 12-25 分钟/集。
+3. 队列消费与常规两阶段完全同链：`distill_prepare.py --emit → 提炼子 Agent →
+   --ingest --prepare → 写作子 Agent（pack_only）→ save_pending.py --queue
+   <一次性队列JSON> --key <note_url> --file <稿>`（§2/§4 当前默认）。
+
+**硬约束（实踩教训，勿退）**：
+- **ASR 段落必须逐段一行 join**——单行源让 distill 行号 span 退化成整篇，材料包把
+  每条素材放大成全篇（实测 74 条目 × 23k = 174 万字符 prompt，装配即爆）。
+- **raw 文件暂存头（前 6 行）不进提炼核心区间**，span 落在头上会被
+  `chunk_scope_issues` 拒收（写提示词时要给提炼子 Agent 明说）。
+- **提炼回包文件名 = `<任务stem>.json`**（stem 剥掉 `_distill.txt` 整段后缀），
+  写成 `_distill_response.json` 之类 ingest 找不到。
+- 小宇宙单集 URL 大规模获取不可行（签名墙）；落库用托管页 URL 或 RSS 音频直链
+  （均为稳定唯一键），不臆造 xiaoyuzhou.com/episode/ 链接。
+- cdn2 早期文件存在零星 404（瞬态抖动也有）；失败账本记账后按账本处理，不做全量
+  HEAD 预检（对 cdn2 密集 HEAD 会触发软拖，反而全卡）。
+
+**作者归属**：播客为双主播对谈，队列/落盘 author 统一 `王德福`（用户口径
+「王德福的不太保险」）；汤圆与嘉宾在笔记第二行说明。写作端作者行必须与队列
+author 全等（evidence 门禁 author_mismatch 硬拦）。
+
+**零件**：`videos.asr.transcribe_audio_chunked`（复用，非新写）、
+`videos.main.summarize_video`（转写文本直喂分支，复用）、
+`shared.distill_dispatch.single_entry_handoff`（一次性队列，复用）。
+**测试**：无专项回归（链路复用既有组件，Phase A 是编排壳）；改动后跑
+`tests/test_pipeline_gate.py` 保登记有效。
 
 ## 8. 迁移门禁管线
 

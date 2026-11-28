@@ -7,8 +7,12 @@ DETACHED 子进程脱离 agent 会话树，否则 run_in_background 在轮次结
 （参考 launch_scys_backfill.py 的「DETACHED 父 spawn 失能」结论：非 DETACHED 父
 spawn 单 DETACHED 子最稳。）
 
-子进程内部：`run_with_env.py` 注入 .env（BILI_COOKIE / OBSIDIAN_WRITE / DISABLE_FEISHU_SYNC）
-→ 再执行 `fetch_up_range.py`（抓字幕 + 入 pending_summaries 队列，不总结）。
+子进程内部：直接执行 `fetch_up_range.py`（抓字幕 + 入 pending_summaries 队列，不总结）。
+.env（BILI_COOKIE 等）由本 launcher 进程内 `shared.env.load_env()` 注入 os.environ 后随
+Popen 默认继承，不再经 `run_with_env.py` 中转——2026-11-20 实测 DETACHED 链三层 spawn
+（launcher → run_with_env → fetch_up_range）时孙进程 std 句柄丢失，fetch_up_range 往
+坏句柄 print 即 6 秒内 rc=-1 静默死亡（momo/葆二爺 时代同链路能跑，环境差异不深究）；
+两层链（launcher → fetch_up_range）同日实测输出与运行日志均正常。
 
 用法:
     python scripts/launch_fetch_up_detached.py --uid <数字UID> --author <UP名> --start 1 --end 207
@@ -39,8 +43,17 @@ def main() -> int:
     log_path = Path(args.log) if args.log else ROOT / "_tmp" / f"fetch_up_{args.uid}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
+    # 进程内注入 .env（BILI_COOKIE 等），Popen env=None 默认继承 os.environ。
+    # 不再经 run_with_env.py：DETACHED 三层链孙进程 std 句柄丢失（见文件头说明）。
+    # force_obsidian=False 与 run_with_env 原行为一致（fetch 只抓取不落盘，开关自决）。
+    # 本文件以 `python scripts/...` 启动时 sys.path[0] 是 scripts/，须显式补 ROOT
+    # （与 run_with_env.py 同款处理，2026-11-20 实修 ModuleNotFoundError）。
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from shared.env import load_env
+    load_env(force_obsidian=False)
+
     cmd = [
-        sys.executable, str(ROOT / "scripts" / "run_with_env.py"), "--",
         sys.executable, str(ROOT / "scripts" / "fetch_up_range.py"),
         str(args.start), str(args.end),
         "--uid", str(args.uid), "--author", args.author,
