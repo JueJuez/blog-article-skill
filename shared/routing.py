@@ -13,6 +13,7 @@
   【我的总结】/作者/<名>/               手贴：识别出非监控常驻作者（含其系列课 作者/<名>/<系列>）
   【我的总结】/<分类>/                  手贴：无作者、有分类的散文（与 作者/ 同级兄弟）
   【待归类】/                           兜底收件箱（作者未知且无分类）
+  <主题根>/<作者>/                      主题根覆盖（archive_overrides.json 登记的作者，如 销售/）
 
 节点注册表 node_registry(state.json) 记录 作者→节点路径，路由优先复用已存在节点，
 避免「先手贴后订阅」导致同作者内容分裂两处。
@@ -63,6 +64,167 @@ def category_from_tags(tags) -> str:
 
 def _subs_path() -> str:
     return os.path.join(BASE_DIR, "monitors", "subscriptions.json")
+
+
+def _overrides_path() -> str:
+    return os.path.join(BASE_DIR, "monitors", "archive_overrides.json")
+
+
+def _norm_root(root: str) -> str:
+    return (root or "").strip().strip("/\\")
+
+
+# 主题根不得占用系统根（否则会把【监控】/【我的总结】/【待归类】整棵树重定向掉）
+_RESERVED_ROOTS = {MONITOR_ROOT, MYNOTES_ROOT, INBOX}
+
+
+def _load_overrides_raw() -> dict:
+    try:
+        with open(_overrides_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("themes"), dict):
+        data["themes"] = {}
+    if not isinstance(data.get("authors"), dict):
+        data["authors"] = {}
+    return data
+
+
+def _save_overrides_raw(data: dict) -> None:
+    path = _overrides_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def load_archive_overrides() -> dict:
+    """作者 → 主题归档根（vault 内相对路径），配置见 monitors/archive_overrides.json。
+
+    用途：把同一主题、跨平台/跨来源的账号收进同一个主题根（如「销售/」），
+    不再按【监控】/<平台>/<账号> 或【我的总结】/作者/<名> 分裂。
+    支持两种写法（可并存）：
+      "themes":  {"销售": ["账号A", "账号B"]}   # 主题 → 账号清单（推荐，按主题登记）
+      "authors": {"账号C": "销售"}             # 单作者直配（首版写法，继续兼容）
+    同名冲突时 authors 优先；系统根（【监控】/【我的总结】/【待归类】）不作主题根。
+    配置缺失或非法时返回 {}，退回原有路由，不阻断落盘。
+    """
+    data = _load_overrides_raw()
+    out: dict = {}
+    for theme, authors in (data.get("themes") or {}).items():
+        root = _norm_root(theme)
+        if not root or root in _RESERVED_ROOTS:
+            continue
+        if isinstance(authors, str):
+            authors = [authors]
+        for name in (authors or []):
+            name = (name or "").strip() if isinstance(name, str) else ""
+            if name:
+                out[name] = root
+    for name, root in (data.get("authors") or {}).items():
+        name = (name or "").strip()
+        root = _norm_root(root)
+        if name and root and root not in _RESERVED_ROOTS:
+            out[name] = root
+    return out
+
+
+def list_archive_themes() -> dict:
+    """返回 主题根 → [账号, ...]（含两处写法，已做基本清洗，不去重账号）。"""
+    data = _load_overrides_raw()
+    out: dict = {}
+    for theme, authors in (data.get("themes") or {}).items():
+        root = _norm_root(theme)
+        if not root or root in _RESERVED_ROOTS:
+            continue
+        if isinstance(authors, str):
+            authors = [authors]
+        out[root] = [(a or "").strip() for a in (authors or []) if isinstance(a, str) and (a or "").strip()]
+    for name, root in (data.get("authors") or {}).items():
+        name = (name or "").strip()
+        root = _norm_root(root)
+        if name and root and root not in _RESERVED_ROOTS:
+            out.setdefault(root, [])
+            if name not in out[root]:
+                out[root].append(name)
+    return out
+
+
+class ArchiveThemeError(ValueError):
+    """主题登记配置错误（空主题 / 系统根 / 归属冲突）。"""
+
+
+def register_archive_author(author: str, theme: str, move: bool = False) -> str:
+    """把作者登记到主题根，返回动作 added / already / moved。
+
+    同一作者已在其他主题且 move=False 时抛 ArchiveThemeError，不静默改归属。
+    """
+    author = (author or "").strip()
+    theme = _norm_root(theme)
+    if not author:
+        raise ArchiveThemeError("作者名为空")
+    if not theme:
+        raise ArchiveThemeError("主题根为空")
+    if theme in _RESERVED_ROOTS:
+        raise ArchiveThemeError(f"禁止用系统根作主题根: {theme}")
+    existing = load_archive_overrides()
+    if existing.get(author) == theme:
+        return "already"
+    if author in existing and not move:
+        raise ArchiveThemeError(
+            f"作者 {author} 已在主题 {existing[author]}；改归属需显式 move")
+    data = _load_overrides_raw()
+    for lst in (data.get("themes") or {}).values():
+        if isinstance(lst, list) and author in lst:
+            lst.remove(author)
+    (data.get("authors") or {}).pop(author, None)
+    lst = data.setdefault("themes", {}).setdefault(theme, [])
+    if author not in lst:
+        lst.append(author)
+    _save_overrides_raw(data)
+    return "moved" if author in existing else "added"
+
+
+def unregister_archive_author(author: str) -> bool:
+    """移除作者的主题登记（两处写法都清）。返回是否真的删掉了。"""
+    author = (author or "").strip()
+    if not author:
+        return False
+    data = _load_overrides_raw()
+    removed = False
+    for lst in (data.get("themes") or {}).values():
+        if isinstance(lst, list) and author in lst:
+            lst.remove(author)
+            removed = True
+    if (data.get("authors") or {}).pop(author, None) is not None:
+        removed = True
+    if removed:
+        _save_overrides_raw(data)
+    return removed
+
+
+def _match_archive_override(author: str):
+    """命中主题根覆盖时返回 (规范作者名, 根目录)；未命中返回 None。
+
+    匹配口径与 _match_account 一致：全名 → 空格/下划线归一化 → 包含匹配。
+    """
+    if not author:
+        return None
+    overrides = load_archive_overrides()
+    if not overrides:
+        return None
+    if author in overrides:
+        return author, overrides[author]
+    na = _norm_name(author)
+    for name, root in overrides.items():
+        if _norm_name(name) == na or name in author:
+            return name, root
+    return None
 
 
 def _state_path() -> str:
@@ -247,6 +409,14 @@ def resolve_folder(item: dict, state: dict = None) -> str:
     scys_domain/project/domain。
     """
     author = (item.get("author") or item.get("mp_name") or item.get("sub_name") or "").strip()
+
+    # 0) 主题根覆盖（2026-11-30）：显式登记的作者一律收进主题根（如 销售/），
+    #    跨平台（B站 / 播客 / 手贴）也不再分裂到【监控】/【我的总结】。
+    override = _match_archive_override(author)
+    if override:
+        name, root = override
+        series = item.get("series") or match_series(author, item.get("title", ""))
+        return f"{root}/{name}/{series}" if series else f"{root}/{name}"
 
     # 1) scys 特例：作者固定生财有术，按领域分子节点
     if item.get("scys_domain") or "scys.com" in (item.get("url", "") or ""):

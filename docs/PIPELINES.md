@@ -48,6 +48,7 @@
 | 每日跑一遍订阅（B站UP / scys，无 captcha） | `python monitors/run.py --mode auto --apply` | 手改队列 JSON |
 | 跑公众号 / 公众号增量 / weread 直连源（**撞码由 agent 自动截图识图过码**） | `python monitors/run.py --mode weread --apply` | `--mode auto` 里跑 weread（撞人机验证无人值守过不了，默认已排除） |
 | 新订阅一个 B站UP | `python monitors/run.py --subscribe --uid <id> --name <名> --category <类>` | 手搓 `subscriptions.json`（公众号/scys 才手改） |
+| **把某账号登记进主题目录（销售/ 等同级）** | `python scripts/archive_themes.py --add <主题> <账号>`（`--list` / `--remove` / `--check`，改归属加 `--move`） | 手改 `archive_overrides.json`（漏校验、易写错主题根） |
 | 公众号历史回溯 | `python monitors/run.py --weread-backfill --names <名> --since <日期> --apply`（未翻到再加 `--batch` 续批） | ❌ `--backfill`（旧 wewe-rss 代理，已永久停用） |
 | **把库里已有的旧笔记按新版 prompt 重写** | **「3. 存量重做」四步**（`build_resummarize_queue.py` → `build_resum_batches.py` → 派子 Agent → `resum_save_batch.py`） | ❌ `save_summary_only` / `_save_summary_from_file.py`（会重新推导文件名 → `-N` 副本） |
 | 某篇笔记的源文本丢了，只想补源 | `scripts/fetch_bili_by_bvids.py` / `scripts/fetch_scys_by_ids.py` | `scys_batch_fetch.py` / `fetch_up_range.py`（会被 dedup 闸门跳过） |
@@ -520,6 +521,8 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 **B站短视频跳过（2026-10-30）**：抓取侧按列表接口时长跳过 <`BILI_MIN_DURATION_SECS`（默认 60s）的视频（计 `video_short_skip`），不探测字幕、不耗 ASR、不进队列——碎片视频写不出 ≥`MIN_WORDS`(300) 的有据笔记。时长未知不拦；UP 批量补齐（§6）不受此阈值影响。
 
 **UP 改名处理先例（2026-10-30 · 价投小猪仔→小猪仔步履不停）**：B站 API `owner.name` 实时反映改名，不改订阅表会导致路由把新名当名单外作者（系列误落【我的总结】/作者/，与【监控】历史分裂）。处置：① `subscriptions.json` 规范名跟随现名、旧名降 `aliases`；② 历史目录整体改名 + 错位笔记按同名系列归位；③ `summary_registry.json` 的 `filename`/`folder` 同步（注意个别条目是反斜杠路径，替换要兼容两种分隔符）；④ 存量笔记文件名与正文作者行统一新名（源视频标题里的旧名引用不动）。下次 UP 再改名照此办理。
+
+**主题根覆盖（2026-11-30）**：`monitors/archive_overrides.json` 的 `themes` 登记「主题根 → 账号清单」，`shared/routing.resolve_folder` 命中后直接落 `<主题根>/<账号>[/<系列>]`，跳过【监控】/【我的总结】默认树——用于把跨平台/跨来源的同一主题账号收进 vault 顶层一个主题目录（与 `销售/` 同级，可登记多个主题）。登记入口 `python scripts/archive_themes.py --add <主题> <账号>`（`--list` / `--remove` / `--check`；已在其他主题时须 `--move`）。监控、UP 补齐、播客、手贴都用同一路由；系统根不可占用；配置缺失即退回原路由，不影响落盘。模板 `monitors/archive_overrides.example.json`。
 
 **派单刷新边界（2026-10-15取代旧的无差别刷新）**：仅已知auto且源可读的条目重算type与prompt，manual保留type；legacy只报建议差异，原type/prompt/路径不改，只有chars而无全文的条目跳过。`python scripts/filter_pending.py --dry-run` 仅预览分类/刷新，不执行去重或写入（包含已总结条目）；默认命令继续去重并保存允许的刷新。报告含分类变更理由。本次开发仅运行dry-run，不改生产队列。`save_pending.py` 与通用保存/原路径重做入口校验已记录版本，失配报 `PROVENANCE_MISMATCH`，force不能豁免；新schema不为旧稿猜历史版本。
 

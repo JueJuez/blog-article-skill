@@ -114,7 +114,7 @@ def test_backfill_lists_season_filters_registry_and_enqueues(tmp_path):
     try:
         report = bs.backfill_series([SEASON_URL], gap=0)
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     assert report["episodes"] == 4
     assert report["skip_summarized"] == 1
@@ -151,7 +151,7 @@ def test_fail_limit_moves_episode_to_manual_review(tmp_path):
     try:
         report = bs.backfill_series([SEASON_URL], gap=0)
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     manual_urls = [m["url"] for m in report["manual"]]
     assert urls[0] in manual_urls
@@ -171,7 +171,7 @@ def test_transcript_failure_bumps_ledger_and_continues(tmp_path):
     try:
         report = bs.backfill_series([SEASON_URL], gap=0)
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     with open(os.path.join(str(tmp_path), "failures.json"), encoding="utf-8") as f:
         fails = json.load(f)
@@ -203,7 +203,7 @@ def test_queued_but_not_summarized_counted_not_penalized(tmp_path):
     try:
         report = bs.backfill_series([SEASON_URL], gap=0)
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     with open(fails, encoding="utf-8") as f:
         fails_now = json.load(f)
@@ -244,7 +244,7 @@ def test_multipage_fallback_expands_pages(tmp_path):
 
         report = bs.backfill_series([SEASON_URL], gap=0)
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     assert report["series"] == 1
     assert report["queued"] == 3
@@ -273,7 +273,7 @@ def test_author_override_files_under_lecturer(tmp_path):
     try:
         report = bs.backfill_series([SEASON_URL], gap=0, author_override="夏鹏本鹏")
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     assert report["queued"] == 3
     pending = _read_json(os.path.join(str(tmp_path), "pending.json"))
@@ -293,7 +293,7 @@ def test_entry_hash_covers_raw_file_content(tmp_path):
     try:
         report = bs.backfill_series([SEASON_URL], gap=0)
     finally:
-        for c in ctx:
+        for c in reversed(ctx):
             c.stop()
     assert report["queued"] == 3
     pending = _read_json(os.path.join(str(tmp_path), "pending.json"))

@@ -19,6 +19,8 @@ monitors/.weread_cookie
 monitors/.login_qr.png
 monitors/.login_uuid.json
 monitors/subscriptions.json
+# 主题归档根覆盖（含本机 vault 目录约定，不入库；模板见 archive_overrides.example.json）
+monitors/archive_overrides.json
 monitors/login_qr*.svg
 monitors/login_qr*.png
 monitors/_test_state.json
