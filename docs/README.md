@@ -11,7 +11,7 @@
 | 命令入口、零件、数据流与常见误用 | [PIPELINES](PIPELINES.md) |
 | 订阅与队列运营 | [monitors/README](../monitors/README.md) |
 | 环境变量说明 / 示例 | [config](../references/config.md) / `.env.example`；实际默认值核对代码 |
-| 浏览器会话与专项抓取 | [CDP](../references/login-required-cdp-workflow.md)、[YouTube](../references/youtube-cdp-workflow.md)、[scys](../references/scys-fetch-sop.md)、[weread](../references/weread-direct-source.md) |
+| 浏览器会话与专项抓取 | [CDP](../references/login-required-cdp-workflow.md)、[YouTube](../references/youtube-cdp-workflow.md)、[scys](../references/scys-fetch-sop.md)、[weread](../references/weread-direct-source.md)、[公众号后台 CDP](../references/mp-backend-cdp.md)、[微信搜一搜](../references/weixin-search-broker.md)；跨项目技能 `wechat-cdp` / `wechat-search` |
 | 转写依赖与恢复 | [ASR 手册](../references/asr-bilibili-sandbox.md) |
 | 模板与质量契约 | `prompts/templates.py`、`prompts/verifier.py`、`prompts/content_signals.py`；执行规则 RULES §4.6 |
 | 路由、去重、最终输出 | `shared/routing.py`、`articles/dedup.py`、`articles/manager.py`；管线入口见 PIPELINES |

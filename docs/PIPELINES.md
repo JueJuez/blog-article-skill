@@ -595,6 +595,7 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 **登录判定修正（2026-09-24）**：「是否过期 / 能否自愈」改以长期刷新令牌 `wr_rt` 为准，不再以短期 `wr_skey` 缺失误判未登录——`wr_rt` 在即先导航书架页触发服务端静默续期 `wr_skey` 再重试，续期失败（`wr_rt` 也被吊销）或无 `wr_rt` 才弹码。避免 `wr_skey` 短暂过期就白等扫码。
 历史补全：`--weread-backfill --names X --since 日期 --apply`（未翻到再跑即续批）。
 机制/防封纪律见 `references/weread-direct-source.md`。
+新增公众号 bookId：用跨项目技能 `wechat-cdp` 的 `resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_<数字>`），不再手工抄；见 `references/mp-backend-cdp.md`。
 **weread 探针工具（2026-09-18/19 探索用，非生产入口，勿接入管线）**：
 `scripts/weread_api_probe.py`（登录态页内 fetch 探测）、`scripts/weread_cookie_export.py`
 （cookie 导出/自测）、`scripts/weread_state.py`（登录态体检）、`scripts/weread_probe.py` +

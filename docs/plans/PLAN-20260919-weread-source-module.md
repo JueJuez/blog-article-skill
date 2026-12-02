@@ -1,6 +1,9 @@
 # PLAN-20260919 · weread 源模块（微信读书直连公众号源）+ 半自动过码
 
 > 状态：初始方案记录，源模块与过码工具已存在；后续登录恢复、配额与选源已演进。当前操作以 [weread 手册](../../references/weread-direct-source.md) 和 [PIPELINES](../PIPELINES.md) §4 为准。下方“触发即开发”属于当时任务，继续前先核对实现差距，勿重复开发。
+>
+> ⚠️ **2026-12-02 更新**：新增号 bookId 已有在线解析——跨项目技能 `wechat-cdp` 的
+> `resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_<数字>`）；下文“手工抄”仅保留为历史。
 
 > **触发词：「开发weread源模块」** —— 用户说出此词即开工：通读本文档 → 按第 4 节任务清单开发。
 > 本文档自包含：所有探索结论（2026-09-18/19 两日实测）已内联，**不需要重新探索、重新试错**。
@@ -76,8 +79,9 @@ const r = await fetch('https://weread.qq.com' + api, {
 | 哥飞 | `MP_WXS_2399233620` |
 | 生财有术 | `MP_WXS_3891906515` |
 
-新增号拿 bookId：无在线解析途径，手工在微信读书搜索后从页面请求抄 `MP_WXS_` id
-（或用 `/api/mp/cover` + 页面探索，开发时定）。
+新增号拿 bookId（历史）：当时无在线解析途径，手工在微信读书搜索后从页面请求抄 `MP_WXS_` id；
+2026-12-02 起用跨项目技能 `wechat-cdp` 的 `resolve --name "<公众号>"` 在线解析
+（见 `references/mp-backend-cdp.md`），无需再手工抄。
 
 ### 2.6 登录态现状
 

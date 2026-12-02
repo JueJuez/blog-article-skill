@@ -299,8 +299,10 @@ https://mp.weixin.qq.com/s/<token>     ← 原文直链，项目既有 fetch_web
 | 哥飞 | `MP_WXS_2399233620` |
 | 生财有术 | `MP_WXS_3891906515` |
 
-新增公众号如何拿 bookId：原有 `wxs2mp` 解析随代理一起死了，**目前无在线解析途径**；
-可手工在微信读书搜索该号，从页面请求里抄 `MP_WXS_` id。
+新增公众号如何拿 bookId：**已有在线解析**——用跨项目技能 `wechat-cdp` 的
+`resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_<数字>`）；结果可直接登记到
+`BOOK_ID_FALLBACK` / `.mp_cache.json`。旧 `wxs2mp` 随代理死亡，不再使用；实测见
+`references/mp-backend-cdp.md`。
 
 ## 8. 验证码实测（2026-09-19 · 会话内自动过码已跑通）
 

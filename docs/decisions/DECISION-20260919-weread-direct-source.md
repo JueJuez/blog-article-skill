@@ -13,3 +13,6 @@
 
 **执行**：生产模块待开发，触发词「开发weread源模块」→ `docs/plans/PLAN-20260919-weread-source-module.md`。
 实测真源 `references/weread-direct-source.md`；防封纪律 `references/wechat-mp-sources.md` §9。
+
+> **2026-12-02 更新**：新增号 bookId 已有在线解析——跨项目技能 `wechat-cdp` 的
+> `resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_`）；weread 列表/正文链路不变。
