@@ -661,8 +661,25 @@ def _discover_wechat_retry(src, state, mode, name, retries: int = 3) -> tuple:
 
 def discover_all(subs: dict, state: dict, mode: str = "auto",
                  force_all: bool = False, session_holder: dict = None,
-                 include_weread: bool = False) -> list:
+                 include_weread: bool = False, client_names=None,
+                 client_include_baseline: bool = False,
+                 client_max_pages: int = None) -> list:
     all_new: list = []
+
+    # ---------- 微信公众号客户端源（2026-12-11，人在场前台 UI 自动化） ----------
+    # 只跑公众号：不初始化 B站/scys/weread；首跑只建基线，增量扫到已见边界。
+    if mode == "wechat-client":
+        from monitors.wechat_client import discover_wechat_client, format_health
+        names = {n.strip() for n in (client_names or []) if str(n).strip()}
+        items, health = discover_wechat_client(
+            state, subs.get("wechat", []),
+            names=names or None,
+            include_baseline=client_include_baseline,
+            max_pages=client_max_pages,
+        )
+        print(f"📊 [wechat-client] {format_health(health)}")
+        return items
+
     token, vid = load_weread_auth()
 
     # ---------- 微信源（token 自愈 + 扫码后自动续抓） ----------
@@ -1060,6 +1077,9 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
                 if isinstance(fetched, tuple):
                     title = fetched[0] or title
                     content = fetched[1] or ""
+                    # 客户端源列表没有发布时间：文章页抓到真实时间时回填，避免笔记日期缺失。
+                    if len(fetched) > 2 and fetched[2] and not it.get("publish_time"):
+                        it["publish_time"] = int(fetched[2])
                 else:
                     content = ""
                 if len((content or "").strip()) >= MIN_CONTENT_LEN:
@@ -1324,14 +1344,19 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
 def main():
     parser = argparse.ArgumentParser(description="订阅监控")
     parser.add_argument("--apply", action="store_true", help="发现后直接调用总结管线")
-    parser.add_argument("--mode", choices=["auto", "first", "weread"], default="auto",
+    parser.add_argument("--mode", choices=["auto", "first", "weread", "wechat-client"], default="auto",
                         help="auto=首次抓最近N、之后增量抓最近N+去重(默认,每天调度用它)；"
                              "first=强制首跑(最近N,忽略已处理)；"
-                             "weread=只跑公众号/weread 直连源（撞人机验证时需人在场过码），B站/scys 不跑")
+                             "weread=只跑公众号/weread 直连源（撞人机验证时需人在场过码）；"
+                             "wechat-client=只跑公众号微信客户端源（Windows 前台微信，运行期间不能同时用电脑）")
     parser.add_argument("--first-run", action="store_true", help="等价 --mode first")
     parser.add_argument("--with-weread", action="store_true",
                         help="在 auto/first 模式下额外带上公众号/weread 源（默认 auto 不含 weread，"
                              "因其撞人机验证无法在无人值守时自动过码；需在人在场时单独用 --mode weread 跑）")
+    parser.add_argument("--client-include-baseline", action="store_true",
+                        help="客户端模式首跑时把当前主页可见文章也总结（默认只建 20 篇基线）")
+    parser.add_argument("--client-max-pages", type=int, default=0,
+                        help="客户端模式单号最多扫描页数（默认取 WECHAT_CLIENT_MAX_PAGES，20 页≈400 条）")
     parser.add_argument("--refetch-only", action="store_true",
                         help="统一抓取重试入口：重抓 pending_refetch 中的限流文章，并把 pending_summaries 里 raw 为空的条目也提升回重试；重抓后自动重总结")
     parser.add_argument("--obsidian", action="store_true",
@@ -1362,7 +1387,7 @@ def main():
     parser.add_argument("--backfill", action="store_true",
                         help="公众号历史回溯（续批）模式：配合 --names/--since 入队，或 --drain 取队列 job")
     parser.add_argument("--names", type=str, default="",
-                        help="回溯目标公众号名（逗号分隔，须存在于 subscriptions.json 的 wechat 列表）")
+                        help="回溯目标公众号名（逗号分隔）；客户端模式下也可用来限定本轮账号")
     parser.add_argument("--since", type=str, default="",
                         help="回溯起点：YYYY-MM-DD 或时间戳；早于该日期的文章不抓")
     parser.add_argument("--batch", type=int, default=0,
@@ -1377,8 +1402,8 @@ def main():
     args = parser.parse_args()
     mode = "first" if args.first_run else args.mode
 
-    # 并行编排模式：转发到 run_parallel（保留旧串行路径回退）。weread 模式不走并行（需人在场过码）。
-    if args.parallel and mode != "weread":
+    # 并行编排模式：转发到 run_parallel（保留旧串行路径回退）。weread/客户端模式不走并行（需人在场）。
+    if args.parallel and mode not in ("weread", "wechat-client"):
         from monitors.run_parallel import run_parallel_main
         run_parallel_main(mode=mode, obsidian=args.obsidian, all_videos=args.all_videos)
         return
@@ -1425,14 +1450,27 @@ def main():
         print("❌ --mode weread 需要 .env 中 WEREAD_SOURCE_ENABLED=1（微信读书直连源开关）。"
               "请先开启后再跑。", file=sys.stderr)
         return
+    if mode == "wechat-client":
+        # 客户端源会抢微信前台焦点：加运行锁，防止两个监控进程同时点。
+        from monitors.run_lock import acquire_run_lock, RunLockBusy
+        try:
+            _client_lock = acquire_run_lock()
+        except RunLockBusy as exc:
+            print(f"❌ 客户端监控需要独占运行锁：{exc}。请等上一轮结束或清理 "
+                  f"monitors/.run.lock 后重试。", file=sys.stderr)
+            return
     include_weread = (mode == "weread") or args.with_weread
+    client_names = {n.strip() for n in args.names.split(",") if n.strip()} if args.names else set()
 
     # --apply 轮次：会话 holder 提前建好传给 discover_all（weread 直连源需要登录态页面），
     # weread 发现 / 撞墙文批量 / scys 复用同一会话，Chrome 全轮最多 kill 一次。
     # 预览（无 --apply）：传 None，weread 自管会话。
     _session_holder = {"obj": None} if args.apply else None
     all_new = discover_all(subs, state, mode=mode, force_all=args.all_videos,
-                           session_holder=_session_holder, include_weread=include_weread)
+                           session_holder=_session_holder, include_weread=include_weread,
+                           client_names=client_names,
+                           client_include_baseline=args.client_include_baseline,
+                           client_max_pages=args.client_max_pages or None)
 
     if not all_new:
         # 首跑踩坑：discover_all 返回 0 时容易被误认成「成功无新内容」，这里显式提示，
@@ -1458,8 +1496,8 @@ def main():
             all_new, args.obsidian, session=None, session_holder=_session_holder,
         )
         # scys（生财有术）日常增量：复用同一会话，抓到的原文进 scys 专属待总结队列
-        # ⚠️ --mode weread 时跳过（公众号单独跑，scys 不在此轮执行）
-        if mode != "weread" and subs.get("scys"):
+        # ⚠️ --mode weread / wechat-client 时跳过（公众号单独跑，scys 不在此轮执行）
+        if mode not in ("weread", "wechat-client") and subs.get("scys"):
             _s = _session_holder["obj"]
             if _s is None:
                 from shared.cdp_session import SharedCdpSession

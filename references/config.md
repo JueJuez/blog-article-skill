@@ -279,6 +279,13 @@ OPENAI_API_KEY=sk-xxxx
 | `WEREAD_RISK_COOLDOWN_HOURS` | 12 | 连环码触发后的冷却时长（小时），到期自动恢复 |
 | `WEREAD_LIST_GAP` | 2 | weread 每号列表请求间隔下限（秒，+0~1s 抖动）；防封纪律：单日十几请求封顶，勿调小 |
 | `WEREAD_DAILY_PAGES` | 1 | （已由时间窗语义取代，保留兼容）每号每次运行拉的基础页数 |
+| `WECHAT_CLIENT_FIRST_RUN_LIMIT` | 20 | 微信客户端源首跑只建基线的条数（首屏，不翻页；`--client-include-baseline` 可改为总结首屏） |
+| `WECHAT_CLIENT_MAX_PAGES` | 20 | 微信客户端源单号单次增量最多扫描页数（1 页约 20 条；20 页≈400 条，超限告警） |
+| `WECHAT_CLIENT_PAGE_ITEMS` | 20 | 客户端主页每次 `--list/--scroll-page` 返回候选上限 |
+| `WECHAT_CLIENT_MIN_TITLE_LEN` | 8 | 客户端主页候选最短标题长度（过短的多为时间/元数据，直接过滤） |
+| `WECHAT_CLIENT_ACCOUNT_GAP` | 3 | 客户端源号间停顿秒数 |
+| `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 客户端源篇间停顿秒数 |
+| `WECHAT_CLIENT_MAX_ARTICLE_FAILS` | 2 | 连续多少篇取链接失败即中止该号（窗口/OCR 可能已异常） |
 | `BILI_PAGE_SIZE` | 50 | 单页拉取条数（覆盖整个时间窗口） |
 | `BILI_SHORT_DYNAMIC_MAX` | 80 | 短动态轻量化阈值（字）：净化后正文 ≤ 此值走「速览」，不走重总结模板 |
 | `FIRST_RUN_LIMIT` | 50 | 首跑每类型安全上限（实际受 `BILI_SAFETY_CAP`=50 夹取，防极端 UP 刷爆） |

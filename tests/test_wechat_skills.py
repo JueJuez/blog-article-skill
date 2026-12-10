@@ -177,3 +177,22 @@ def test_cache_tolerates_corrupt_file(tmp_path):
     path = tmp_path / "corrupt.json"
     path.write_text("{not json", encoding="utf-8")
     assert wx.load_bookid_cache(path) == {}
+
+
+def test_client_available_uses_client_windows_ok(monkeypatch):
+    monkeypatch.setattr(
+        wx, "client_check",
+        lambda timeout=60: {"client": {"windows_ok": True, "windows": {"ok": True}}},
+    )
+    assert wx.client_available() == (True, "")
+
+
+def test_client_available_reports_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        wx, "client_check",
+        lambda timeout=60: {"client": {"windows_ok": False,
+                                       "windows": {"ok": False, "weixin": [], "appex": []}}},
+    )
+    ok, reason = wx.client_available()
+    assert ok is False
+    assert "微信窗口不可用" in reason

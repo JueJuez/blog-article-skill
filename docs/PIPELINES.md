@@ -47,6 +47,7 @@
 | 总结一个视频（B站 / YouTube） | `python videos/run.py --url "<url>"` | 直接调 `videos.fetch` |
 | 每日跑一遍订阅（B站UP / scys，无 captcha） | `python monitors/run.py --mode auto --apply` | 手改队列 JSON |
 | 跑公众号 / 公众号增量 / weread 直连源（**撞码由 agent 自动截图识图过码**） | `python monitors/run.py --mode weread --apply` | `--mode auto` 里跑 weread（撞人机验证无人值守过不了，默认已排除） |
+| 跑公众号 / 公众号增量（**微信客户端，Windows 前台**） | `python monitors/run.py --mode wechat-client --apply`（首跑建基线；`--client-include-baseline` 连首屏一起总结） | `--mode auto` / `--parallel`（会抢前台，不能无人值守） |
 | 新订阅一个 B站UP | `python monitors/run.py --subscribe --uid <id> --name <名> --category <类>` | 手搓 `subscriptions.json`（公众号/scys 才手改） |
 | **把某账号登记进主题目录（销售/ 等同级）** | `python scripts/archive_themes.py --add <主题> <账号>`（`--list` / `--remove` / `--check`，改归属加 `--move`） | 手改 `archive_overrides.json`（漏校验、易写错主题根） |
 | 公众号历史回溯 | `python monitors/run.py --weread-backfill --names <名> --since <日期> --apply`（未翻到再加 `--batch` 续批） | ❌ `--backfill`（旧 wewe-rss 代理，已永久停用） |
@@ -508,6 +509,7 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 
 **入口**：`python monitors/run.py --mode auto --apply`（每日，仅 B站+scys）/
 `--mode weread --apply`（公众号/weread 直连源，**撞人机验证需人在场过码**，与 auto 分开跑）/
+`--mode wechat-client --apply`（公众号微信客户端源，**Windows 前台微信、人在场**，与 auto 分开跑）/
 `--mode first --apply`（首跑 30 天）/
 `--parallel --mode auto`（并行 worker，默认仅 B站+scys）/
 `--subscribe ...`（加订阅）/
@@ -515,7 +517,7 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 `--with-weread`（可选：在 auto/first 里强制带上 weread 源，仅当人在场准备过码时用）
 ⚠️ **2026-09-26 起 `--mode auto` 默认不含 weread**：公众号撞人机验证无法在无人值守时自动过码，
 故抽出独立 `--mode weread` 单独跑（人在场时撞码→`scripts/weread_captcha.py --shot` 识图→`--grid --confirm` 过码→重跑）。
-**零件**：`monitors/run_source.py`、`monitors/bilibili.py`、`monitors/weread.py`、`monitors/wechat.py`（旧代理，永久停用）、
+**零件**：`monitors/run_source.py`、`monitors/bilibili.py`、`monitors/weread.py`、`monitors/wechat_client.py`（客户端源，2026-12-11）、`monitors/wechat.py`（旧代理，永久停用）、
 `monitors/state.py`、`pending_summaries.json` 队列、`scripts/filter_pending.py`（派单前清洗，属于队列维护不是入口；2026-10-06 起清洗时**默认按当前模板重算队列内预计算 prompt**——长跑补齐进程加载的模板可能落后于仓库，老条目消费前统一刷新）。
 
 **B站短视频跳过（2026-10-30）**：抓取侧按列表接口时长跳过 <`BILI_MIN_DURATION_SECS`（默认 60s）的视频（计 `video_short_skip`），不探测字幕、不耗 ASR、不进队列——碎片视频写不出 ≥`MIN_WORDS`(300) 的有据笔记。时长未知不拦；UP 批量补齐（§6）不受此阈值影响。
@@ -599,6 +601,12 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 历史补全：`--weread-backfill --names X --since 日期 --apply`（未翻到再跑即续批）。
 机制/防封纪律见 `references/weread-direct-source.md`。
 新增公众号 bookId：`python scripts/wechat_skill.py resolve --name "<公众号>"`（底层 `selfmedia-backend` 的 `searchbiz` → fakeid → `MP_WXS_<数字>`；结果写 `monitors/.mp_bookid_cache.json`，`resolve_book_ids` 自动读取），不再手工抄；见 `references/mp-backend-cdp.md`。
+
+**微信公众号客户端源（2026-12-11 起，微信桌面客户端）**：`python monitors/run.py --mode wechat-client --apply`，只跑 `subscriptions.json` 的 wechat 名单；不进入 `--mode auto` / `--parallel`，运行时占用 Windows 前台微信窗口，不能同时使用鼠标键盘。
+流程：每号先 `search` 打开搜一搜结果页 → `open --account` 进主页 → 首跑只把首屏最近 `WECHAT_CLIENT_FIRST_RUN_LIMIT=20` 篇写 baseline/seen（不产条目；`--client-include-baseline` 可改为总结首屏）→ 增量从顶部逐页 `--scroll-page`，遇到 baseline/seen 标题即停，只对未见标题逐篇 `open --title --copy-url --close` 取 mp 直链 → 交现有 `apply_summaries` 的 `route=article` 管线。
+去重键是账号 + `articles.dedup.normalize_title_for_match` 规范化标题；客户端列表没有精确发布时间，item `publish_time=0`，抓正文时尽量用文章页时间回填。安全上限 `WECHAT_CLIENT_MAX_PAGES=20`（约 400 条/号/次），超限告警；只有拿到合法 mp URL 且 `closed/homepage` 为真才 `mark_seen`（`verified/opened` 仅诊断，OCR 标题会假阴性），连续 2 篇失败中止该号。
+实现：`monitors/wechat_client.py`（源状态机）、`shared/wechat_skills.py`（技能薄封装，不实现 UI）；技能机制与边界见 `references/wechat-client-monitor.md`。weread 直连源保留为备用模式，不再默认。
+**验证状态（2026-12-11）**：单步链路已实机通过（搜一搜 → 主页 → 首屏/翻页 → 打开文章复制 mp 链接 → 关闭回主页，实测 URL `https://mp.weixin.qq.com/s/7mCT4Woh5jycsuejzGLHoQ`）；**全自动 `--mode wechat-client --apply` 尚未完成一次完整验收**——最后一次 `search` 被遗留 AppEx 抢焦点失败，已加“开跑前清理旧 AppEx + 搜索/主窗口前台优先”，待新会话验证。运行前须把 ZCode/编辑器等前台窗口最小化，只留微信。
 
 **微信能力统一入口（2026-12-10 起，跨项目技能薄壳）**：`scripts/wechat_skill.py` 只做技能定位、子进程调用、JSON 解析与 bookId 缓存，不实现登录或平台接口。
 - `check`：自检 `wechat-content` / `selfmedia-backend` 安装位置与解释器，不联网。

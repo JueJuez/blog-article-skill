@@ -321,3 +321,98 @@ def check() -> dict:
     info["ok"] = bool(info["wechat_content"] and info["wechat_content"].get("ok")
                       and info["selfmedia_backend"] and info["selfmedia_backend"].get("ok"))
     return info
+
+
+# --------------------------------------------------------------------------- wechat-content client
+
+MP_ARTICLE_URL_RE = re.compile(r"^https?://mp\.weixin\.qq\.com/s")
+
+
+def _client_call(args: list[str], what: str, timeout: int = 180) -> dict:
+    """调用 wechat_content.py 客户端命令；stdout 必须是单个 JSON 对象。"""
+    root = wechat_content_dir()
+    cmd = [python_exe(), str(root / "scripts" / "wechat_content.py"), *args]
+    proc = _run(cmd, cwd=root, timeout=timeout)
+    payload = _json_stdout(proc, what)
+    if not isinstance(payload, dict):
+        raise WechatSkillError(f"{what} 返回结构异常：{type(payload).__name__}")
+    return payload
+
+
+def client_check(timeout: int = 60) -> dict:
+    """客户端依赖/窗口自检（会枚举微信窗口，但不点击）。"""
+    return _client_call(["check", "--json"], "微信客户端自检", timeout=timeout)
+
+
+def client_available() -> tuple[bool, str]:
+    """微信主窗口/AppEx 是否可操作；失败返回原因，供监控预检直接停手。"""
+    try:
+        info = client_check()
+    except WechatSkillError as exc:
+        return False, str(exc)
+    client = info.get("client") or {}
+    windows = client.get("windows") or {}
+    if client.get("windows_ok") or windows.get("ok"):
+        return True, ""
+    return False, f"微信窗口不可用（{windows.get('raw') or windows.get('error') or '未检测到'}）"
+
+
+def client_search_account(name: str, *, rounds: int = 1, timeout: int = 240) -> dict:
+    """打开/复用搜一搜结果页，查询公众号名；返回技能 JSON（客户端结果/articles 可能为 0）。"""
+    if not (name or "").strip():
+        raise ValueError("公众号名称不能为空")
+    return _client_call(
+        ["search", "--query", name.strip(), "--via", "client",
+         "--rounds", str(max(1, int(rounds))), "--json"],
+        f"微信搜一搜（{name}）", timeout=timeout,
+    )
+
+
+def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 8,
+                        timeout: int = 180) -> dict:
+    """在搜一搜结果页点击公众号卡，返回主页可见文章候选（无 URL）。"""
+    if not (name or "").strip():
+        raise ValueError("公众号名称不能为空")
+    return _client_call(
+        ["open", "--account", name.strip(),
+         "--max-items", str(max(1, int(max_items))),
+         "--min-title-len", str(max(1, int(min_title_len)))],
+        f"打开公众号主页（{name}）", timeout=timeout,
+    )
+
+
+def client_list_home(*, max_items: int = 20, min_title_len: int = 8,
+                     timeout: int = 120) -> dict:
+    """只读当前公众号主页可见文章（不点击）。"""
+    return _client_call(
+        ["open", "--list", "--max-items", str(max(1, int(max_items))),
+         "--min-title-len", str(max(1, int(min_title_len)))],
+        "读取公众号主页列表", timeout=timeout,
+    )
+
+
+def client_scroll_home(page: int, *, steps: int = 4, max_items: int = 20,
+                       min_title_len: int = 8, timeout: int = 180) -> dict:
+    """从主页顶部重新定位到第 page 页并返回可见文章（page=0 即顶部）。"""
+    return _client_call(
+        ["open", "--scroll-page", str(max(0, int(page))),
+         "--scroll-steps", str(max(1, int(steps))),
+         "--max-items", str(max(1, int(max_items))),
+         "--min-title-len", str(max(1, int(min_title_len)))],
+        f"滚动公众号主页第 {page} 页", timeout=timeout,
+    )
+
+
+def client_open_article(title: str, *, timeout: int = 240) -> dict:
+    """点开主页文章 → 复制 mp 链接 → 关闭返回主页。"""
+    if not (title or "").strip():
+        raise ValueError("文章标题不能为空")
+    return _client_call(
+        ["open", "--title", title.strip(), "--copy-url", "--close"],
+        f"打开文章并取链接（{title[:20]}）", timeout=timeout,
+    )
+
+
+def client_close_window(timeout: int = 60) -> dict:
+    """关闭当前公众号主页 AppEx 窗口（清理残留窗口）。"""
+    return _client_call(["open", "--close-window"], "关闭公众号主页窗口", timeout=timeout)
