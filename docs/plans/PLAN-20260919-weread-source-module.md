@@ -4,6 +4,10 @@
 >
 > ⚠️ **2026-12-02 更新**：新增号 bookId 已有在线解析——跨项目技能 `wechat-cdp` 的
 > `resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_<数字>`）；下文“手工抄”仅保留为历史。
+>
+> ⚠️ **2026-12-10 更新**：技能合并为 `selfmedia-backend`（公众号后台）/ `wechat-content`（搜一搜/正文），
+> 项目入口改为 `scripts/wechat_skill.py resolve --name`，结果写 `monitors/.mp_bookid_cache.json`
+> 并由 `resolve_book_ids` 读取；“手工抄”彻底退役。
 
 > **触发词：「开发weread源模块」** —— 用户说出此词即开工：通读本文档 → 按第 4 节任务清单开发。
 > 本文档自包含：所有探索结论（2026-09-18/19 两日实测）已内联，**不需要重新探索、重新试错**。
@@ -81,7 +85,9 @@ const r = await fetch('https://weread.qq.com' + api, {
 
 新增号拿 bookId（历史）：当时无在线解析途径，手工在微信读书搜索后从页面请求抄 `MP_WXS_` id；
 2026-12-02 起用跨项目技能 `wechat-cdp` 的 `resolve --name "<公众号>"` 在线解析
-（见 `references/mp-backend-cdp.md`），无需再手工抄。
+（见 `references/mp-backend-cdp.md`），无需再手工抄；2026-12-10 起项目入口为
+`scripts/wechat_skill.py resolve --name`（底层 `selfmedia-backend`，结果缓存
+`monitors/.mp_bookid_cache.json`）。
 
 ### 2.6 登录态现状
 

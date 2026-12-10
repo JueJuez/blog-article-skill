@@ -16,3 +16,8 @@
 
 > **2026-12-02 更新**：新增号 bookId 已有在线解析——跨项目技能 `wechat-cdp` 的
 > `resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_`）；weread 列表/正文链路不变。
+>
+> **2026-12-10 更新**：brain 把 `wechat-cdp` + `wechat-search` 合并为
+> `content/wechat-content` / `ops/selfmedia-backend`；项目入口统一为
+> `scripts/wechat_skill.py resolve --name`（结果缓存 `monitors/.mp_bookid_cache.json`），
+> weread 列表/正文链路不变。

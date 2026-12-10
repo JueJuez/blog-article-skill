@@ -1,0 +1,323 @@
+"""shared/wechat_skills.py — 跨项目微信技能的项目薄入口（单一真源）。
+
+能力所有权在用户级技能，本模块**不实现登录/接口/页面解析**，只做四件事：
+  1. 定位已安装技能目录（``wechat-content`` / ``selfmedia-backend``）；
+  2. 以子进程调用其 CLI 并解析 stdout JSON；
+  3. 维护 bookId 缓存 ``monitors/.mp_bookid_cache.json``（解析结果落盘）；
+  4. 把技能错误归类成项目内可处理的异常。
+
+为什么需要它：2026-12-10 brain 把 ``wechat-cdp`` + ``wechat-search`` 合并为
+``content/wechat-content``（web/client 两条通道），公众号后台能力拆到
+``ops/selfmedia-backend``。项目侧此前散落着旧技能路径与 P0 探针，现统一从这里消费，
+避免再次出现「文档指向已删除技能」与重复实现平台接口。
+
+边界：
+  - ``wechat-content`` 的 ``fetch`` / ``quota`` / ``login`` 子命令在统一入口里
+    因 ``argparse.REMAINDER`` 遇首个 ``--xxx`` 会报 unrecognized（2026-12-10 实测），
+    所以这里直接调用其 ``scripts/wechat_search.py``，不走 ``wechat_content.py`` 包装层。
+  - 本模块不落盘 cookie/token；缓存只存 bookId/fakeid/昵称/解析时间。
+  - 网络请求的频控与预算仍由技能负责（搜索 20/天、正文 10/天为本地护栏）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable
+
+ROOT = Path(__file__).resolve().parent.parent
+BOOKID_CACHE_PATH = ROOT / "monitors" / ".mp_bookid_cache.json"
+BOOK_ID_RE = re.compile(r"^MP_WXS_\d+$")
+
+WECHAT_CONTENT_DIR_ENV = "WECHAT_CONTENT_SKILL_DIR"
+SELFMEDIA_BACKEND_DIR_ENV = "SELFMEDIA_BACKEND_SKILL_DIR"
+SKILL_PYTHON_ENV = "WECHAT_SKILL_PYTHON"
+
+
+class WechatSkillError(RuntimeError):
+    """技能调用失败/输出不可解析；调用方按普通告警处理。"""
+
+
+class WechatSkillMissing(WechatSkillError):
+    """技能未安装或目录不符；需要用户安装/修正环境变量。"""
+
+
+def _tail(text: str, limit: int = 400) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+    return text[-limit:].replace("\n", " | ")
+
+
+def python_exe() -> str:
+    return os.environ.get(SKILL_PYTHON_ENV) or sys.executable
+
+
+def _skill_dir(name: str, marker: str, env_name: str) -> Path:
+    """按 env → ZCode → 跨工具共享的顺序定位技能目录。
+
+    显式设置 env 时只认该目录：配置错了要立刻报错，不能静默回退到另一份安装，
+    否则会在错误版本上做写缓存等副作用。
+    """
+    env = os.environ.get(env_name)
+    if env:
+        root = Path(env).expanduser()
+        if (root / marker).is_file():
+            return root
+        raise WechatSkillMissing(f"{env_name}={root} 下找不到 {marker}")
+    home = Path.home()
+    for root in (home / ".zcode" / "skills" / name,
+                 home / ".agents" / "skills" / name):
+        if (root / marker).is_file():
+            return root
+    raise WechatSkillMissing(
+        f"未安装技能 {name}（找 {marker}）；请用 skill-installer 安装，"
+        f"或设置 {env_name} 指向技能目录"
+    )
+
+
+def wechat_content_dir() -> Path:
+    return _skill_dir("wechat-content", "scripts/wechat_search.py", WECHAT_CONTENT_DIR_ENV)
+
+
+def selfmedia_backend_dir() -> Path:
+    return _skill_dir("selfmedia-backend", "scripts/backend.py", SELFMEDIA_BACKEND_DIR_ENV)
+
+
+def _run(cmd: list[str], *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    # Windows 子进程默认按控制台代码页（GBK）编码 stdout；强制 UTF-8 保证 JSON 中文可解析。
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise WechatSkillError(f"技能调用超时（{timeout}s）：{Path(cmd[1]).name}") from exc
+    except OSError as exc:
+        raise WechatSkillError(f"技能无法启动：{exc}") from exc
+
+
+def _json_stdout(proc: subprocess.CompletedProcess, what: str):
+    text = (proc.stdout or "").strip().lstrip("\ufeff")
+    if not text:
+        raise WechatSkillError(
+            f"{what} 无 JSON 输出（exit={proc.returncode}）"
+            + (f"：{_tail(proc.stderr)}" if _tail(proc.stderr) else "")
+        )
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise WechatSkillError(
+            f"{what} 输出不是合法 JSON（exit={proc.returncode}）：{text[:300]!r}"
+            + (f" | {_tail(proc.stderr)}" if _tail(proc.stderr) else "")
+        ) from exc
+
+
+# --------------------------------------------------------------------------- bookId 缓存
+
+
+def bookid_cache_path() -> Path:
+    env = os.environ.get("WECHAT_BOOKID_CACHE")
+    return Path(env).expanduser() if env else BOOKID_CACHE_PATH
+
+
+def load_bookid_cache(path: Path | str | None = None) -> dict[str, dict]:
+    """读取 bookId 缓存；容忍旧版扁平映射与损坏文件。"""
+    target = Path(path) if path else bookid_cache_path()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    entries = raw.get("entries") if isinstance(raw.get("entries"), dict) else raw
+    result: dict[str, dict] = {}
+    for name, value in entries.items():
+        if not isinstance(name, str):
+            continue
+        if isinstance(value, str) and BOOK_ID_RE.match(value):
+            result[name] = {"book_id": value}
+        elif isinstance(value, dict) and BOOK_ID_RE.match(str(value.get("book_id") or "")):
+            result[name] = dict(value)
+    return result
+
+
+def save_bookid_cache(entries: dict[str, dict], path: Path | str | None = None) -> Path:
+    target = Path(path) if path else bookid_cache_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "entries": entries}
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def cache_bookid(name: str, record: dict) -> Path:
+    entries = load_bookid_cache()
+    entries[name] = dict(record)
+    return save_bookid_cache(entries)
+
+
+# --------------------------------------------------------------------------- 公众号后台
+
+
+def backend_state(timeout: int = 120) -> dict:
+    """公众号后台登录态（只读，会打开 CDP 页面）。"""
+    root = selfmedia_backend_dir()
+    cmd = [python_exe(), str(root / "scripts" / "backend.py"), "run", "wechat", "state", "--json"]
+    proc = _run(cmd, cwd=root, timeout=timeout)
+    payload = _json_stdout(proc, "公众号后台 state")
+    payload["_exit"] = proc.returncode
+    return payload
+
+
+def backend_login(wait: int = 600, timeout: int | None = None) -> subprocess.CompletedProcess:
+    """公众号后台扫码登录（交互；QR 路径由技能打印）。"""
+    root = selfmedia_backend_dir()
+    cmd = [python_exe(), str(root / "scripts" / "backend.py"), "login",
+           "--platform", "wechat", "--wait", str(wait)]
+    return _run(cmd, cwd=root, timeout=timeout or max(wait + 120, 180))
+
+
+def resolve_book_id(name: str, *, refresh: bool = False, timeout: int = 180) -> dict:
+    """按公众号名称解析 weread bookId；成功才写缓存。
+
+    返回 ``{book_id, fakeid, nickname, alias, matches, ambiguous, source}``。
+    ``ambiguous=True`` 表示没有精确同名且命中多个候选，此时不写缓存，避免把错号固化。
+    """
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("公众号名称不能为空")
+    if not refresh:
+        cached = load_bookid_cache().get(name)
+        if cached:
+            return {**cached, "source": "cache", "ambiguous": False}
+
+    root = selfmedia_backend_dir()
+    cmd = [python_exe(), str(root / "scripts" / "backend.py"), "run", "wechat",
+           "resolve", "--name", name, "--json"]
+    proc = _run(cmd, cwd=root, timeout=timeout)
+    payload = _json_stdout(proc, f"解析 bookId（{name}）")
+    book_id = str(payload.get("book_id") or "")
+    if not BOOK_ID_RE.match(book_id):
+        matches = payload.get("matches") or []
+        names = [str(item.get("nickname") or "") for item in matches if isinstance(item, dict)]
+        raise WechatSkillError(
+            f"「{name}」未解析出有效 bookId（返回昵称 {payload.get('nickname')!r}）"
+            + (f"；候选：{'、'.join(filter(None, names))}" if names else "")
+        )
+
+    matches = payload.get("matches") or []
+    ambiguous = bool(matches) and len(matches) > 1 and payload.get("nickname") != name
+    record = {
+        "book_id": book_id,
+        "fakeid": payload.get("fakeid") or "",
+        "nickname": payload.get("nickname") or "",
+        "alias": payload.get("alias") or "",
+        "resolved_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    if not ambiguous:
+        cache_bookid(name, record)
+    return {**record, "matches": matches, "ambiguous": ambiguous, "source": "online"}
+
+
+def backend_list(*, name: str = "", fakeid: str = "", begin: int = 0,
+                 count: int = 20, gap: int = 10, timeout: int = 240) -> dict:
+    """读公众号历史文章一页（appmsgpublish，实验；新号可能 200013 频控）。"""
+    if not name and not fakeid:
+        raise ValueError("需要 name 或 fakeid")
+    root = selfmedia_backend_dir()
+    cmd = [python_exe(), str(root / "scripts" / "backend.py"), "run", "wechat", "list",
+           "--begin", str(begin), "--count", str(count), "--json"]
+    if fakeid:
+        cmd += ["--fakeid", fakeid]
+    else:
+        cmd += ["--name", name, "--gap", str(gap)]
+    proc = _run(cmd, cwd=root, timeout=timeout)
+    payload = _json_stdout(proc, f"公众号历史列表（{name or fakeid}）")
+    payload["_exit"] = proc.returncode
+    payload["freq_control"] = str(payload.get("ret")) == "200013"
+    return payload
+
+
+# --------------------------------------------------------------------------- wechat-content web
+
+
+def search_articles(query: str, *, pages: int = 1, sort: str = "default",
+                    since: str = "", force: bool = False, timeout: int = 300) -> dict:
+    """搜一搜 web 通道：关键词 → 结构化文章列表（标题/公众号/时间/mp 直链）。"""
+    query = (query or "").strip()
+    if not query:
+        raise ValueError("搜索关键词不能为空")
+    root = wechat_content_dir()
+    cmd = [python_exe(), str(root / "scripts" / "wechat_search.py"), "search",
+           "--query", query, "--pages", str(max(1, int(pages))), "--sort", sort, "--json"]
+    if since:
+        cmd += ["--since", since]
+    if force:
+        cmd += ["--force"]
+    proc = _run(cmd, cwd=root, timeout=timeout)
+    payload = _json_stdout(proc, f"微信搜一搜（{query}）")
+    if str(payload.get("ret")) not in ("0", "None"):
+        raise WechatSkillError(
+            f"搜一搜失败 ret={payload.get('ret')} err_msg={payload.get('err_msg')!r}"
+        )
+    return payload
+
+
+def fetch_articles(urls: Iterable[str], *, limit: int = 5, out_dir: str = "",
+                   force: bool = False, timeout: int = 300) -> list[dict]:
+    """抓 mp 正文（公开页面，不占 weread 搜索配额）；返回技能的结果数组。"""
+    unique: list[str] = []
+    for url in urls:
+        if url and url not in unique:
+            unique.append(url)
+    if not unique:
+        raise ValueError("需要至少一个 mp.weixin.qq.com/s 链接")
+    root = wechat_content_dir()
+    cmd = [python_exe(), str(root / "scripts" / "wechat_search.py"), "fetch",
+           "--limit", str(max(1, min(int(limit), 10))), "--json"]
+    for url in unique:
+        cmd += ["--url", url]
+    if out_dir:
+        cmd += ["--out-dir", out_dir]
+    if force:
+        cmd += ["--force"]
+    proc = _run(cmd, cwd=root, timeout=timeout)
+    payload = _json_stdout(proc, "抓取 mp 正文")
+    if not isinstance(payload, list):
+        raise WechatSkillError(f"抓取正文返回结构异常：{type(payload).__name__}")
+    return payload
+
+
+def check() -> dict:
+    """自检技能安装位置与解释器；不联网、不发请求。"""
+    info: dict = {
+        "python": python_exe(),
+        "bookid_cache": str(bookid_cache_path()),
+        "wechat_content": None,
+        "selfmedia_backend": None,
+    }
+    for key, finder in (("wechat_content", wechat_content_dir),
+                        ("selfmedia_backend", selfmedia_backend_dir)):
+        try:
+            root = finder()
+            info[key] = {"dir": str(root), "ok": True}
+        except WechatSkillMissing as exc:
+            info[key] = {"dir": "", "ok": False, "error": str(exc)}
+    info["ok"] = bool(info["wechat_content"] and info["wechat_content"].get("ok")
+                      and info["selfmedia_backend"] and info["selfmedia_backend"].get("ok"))
+    return info

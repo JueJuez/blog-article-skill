@@ -595,7 +595,14 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 **登录判定修正（2026-09-24）**：「是否过期 / 能否自愈」改以长期刷新令牌 `wr_rt` 为准，不再以短期 `wr_skey` 缺失误判未登录——`wr_rt` 在即先导航书架页触发服务端静默续期 `wr_skey` 再重试，续期失败（`wr_rt` 也被吊销）或无 `wr_rt` 才弹码。避免 `wr_skey` 短暂过期就白等扫码。
 历史补全：`--weread-backfill --names X --since 日期 --apply`（未翻到再跑即续批）。
 机制/防封纪律见 `references/weread-direct-source.md`。
-新增公众号 bookId：用跨项目技能 `wechat-cdp` 的 `resolve --name "<公众号>"`（`searchbiz` → fakeid → `MP_WXS_<数字>`），不再手工抄；见 `references/mp-backend-cdp.md`。
+新增公众号 bookId：`python scripts/wechat_skill.py resolve --name "<公众号>"`（底层 `selfmedia-backend` 的 `searchbiz` → fakeid → `MP_WXS_<数字>`；结果写 `monitors/.mp_bookid_cache.json`，`resolve_book_ids` 自动读取），不再手工抄；见 `references/mp-backend-cdp.md`。
+
+**微信能力统一入口（2026-12-10 起，跨项目技能薄壳）**：`scripts/wechat_skill.py` 只做技能定位、子进程调用、JSON 解析与 bookId 缓存，不实现登录或平台接口。
+- `check`：自检 `wechat-content` / `selfmedia-backend` 安装位置与解释器，不联网。
+- `resolve --name <号>` / `state` / `login --wait 600` / `list --name|--fakeid`：公众号后台（`selfmedia-backend`）。`resolve` 成功才写 `.mp_bookid_cache.json`，同名多候选（ambiguous）不写缓存；`list` 是 `appmsgpublish` 一页（实验），新号仍可能 `200013 freq control`，失败即停手不重试。后台需扫码登录态，`state` 报 `logged_in=False` 时先 `login`。
+- `search --query <词> [--pages N] [--sort latest|hot] [--since 7d]` / `fetch --url <mp链接>`：搜一搜 web（`wechat-content` 的 weread broker）。搜索 20 次/天、正文 10 篇/天是技能本地护栏；正文是公开页面，不占 weread 搜索配额。2026-12-10 实测：1 页 15 条带永久 mp 直链，正文 1322 字。
+- **client 通道不封装**：搜一搜账号卡 → 公众号主页 → 文章、复制正文/留言/链接需要 Windows 前台微信窗口（按 `wechat-content` 技能命令直接使用）；一次约 20 条、无链接，不接无人值守监控。
+- 边界：本入口不替代 `monitors/weread.py` 的按号每日增量；`list` 在频控解除前也不能当全量历史源。
 **weread 探针工具（2026-09-18/19 探索用，非生产入口，勿接入管线）**：
 `scripts/weread_api_probe.py`（登录态页内 fetch 探测）、`scripts/weread_cookie_export.py`
 （cookie 导出/自测）、`scripts/weread_state.py`（登录态体检）、`scripts/weread_probe.py` +
@@ -833,7 +840,9 @@ author 全等（evidence 门禁 author_mismatch 硬拦）。
 
 **凭据 / 登录态**
 `scripts/login_cdp_fetch.py`（接管 Chrome 抓需登录页）、`scripts/bili_cookie_refresh.py`、
-`videos/set_cookie.py`、`monitors/_auth.py`（weread 扫码辅助）。
+`videos/set_cookie.py`、`monitors/_auth.py`（weread 扫码辅助）、
+`scripts/wechat_skill.py`（微信能力统一入口：公众号后台 `state`/`login`/`resolve`/`list` + 搜一搜 `search`/`fetch`；底层跨项目技能 `selfmedia-backend` / `wechat-content`，不重复实现登录与接口；bookId 解析缓存 `monitors/.mp_bookid_cache.json`，见 `references/mp-backend-cdp.md`）。
+`scripts/mp_backend_probe.py` 已于 2026-12-10 退役（能力由上述入口覆盖）。
 
 **长任务启动器（DETACHED）**
 `scripts/launch_fetch_up_detached.py`、`scripts/launch_scys_refetch_detached.py`（⚠️ 内含 `--no-external` 硬编码，

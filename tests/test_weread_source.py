@@ -26,6 +26,8 @@ from monitors import run as run_mod  # noqa: E402
 def _isolated_quota(tmp_path, monkeypatch):
     """所有用例默认使用临时配额台账（与真实 .weread_quota.json 隔离）。"""
     monkeypatch.setattr(wr, "QUOTA_PATH", str(tmp_path / "quota.json"))
+    monkeypatch.setattr(wr, "MP_CACHE_PATH", str(tmp_path / ".mp_cache.json"))
+    monkeypatch.setattr(wr, "BOOKID_CACHE_PATH", str(tmp_path / ".mp_bookid_cache.json"))
     monkeypatch.setattr(wr.time, "sleep", lambda _: None)
 
 
@@ -160,6 +162,28 @@ def test_resolve_book_ids_fallback_and_cache(tmp_path, monkeypatch):
     assert {"name": "哥飞", "book_id": "MP_WXS_2399233620", "category": ""} in entries
     assert {"name": "新号", "book_id": "MP_WXS_999", "category": ""} in entries
     assert all(e["name"] != "无映射号" for e in entries)
+
+
+def test_resolve_book_ids_uses_online_cache(tmp_path, monkeypatch):
+    cache_file = tmp_path / ".mp_bookid_cache.json"
+    cache_file.write_text(json.dumps({
+        "version": 1,
+        "entries": {"在线解析号": {"book_id": "MP_WXS_777", "fakeid": "f"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(wr, "BOOKID_CACHE_PATH", str(cache_file))
+    entries = wr.resolve_book_ids({"wechat": [{"name": "在线解析号"}]})
+    assert entries == [{"name": "在线解析号", "book_id": "MP_WXS_777", "category": ""}]
+
+
+def test_resolve_book_ids_ignores_invalid_online_cache(tmp_path, monkeypatch):
+    cache_file = tmp_path / ".mp_bookid_cache.json"
+    cache_file.write_text(json.dumps({
+        "version": 1,
+        "entries": {"坏缓存号": {"book_id": "not-a-bookid"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(wr, "BOOKID_CACHE_PATH", str(cache_file))
+    entries = wr.resolve_book_ids({"wechat": [{"name": "坏缓存号"}]})
+    assert entries == []
 
 
 # ---------------------------------------------------------------------------

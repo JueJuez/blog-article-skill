@@ -29,6 +29,7 @@ monitors/*.log
 # 门禁拦截台账（运行时数据，7 天滚动自清理）
 monitors/gate_blockers.*.jsonl
 monitors/.mp_cache.json
+monitors/.mp_bookid_cache.json
 monitors/.poll_daemon.pid
 monitors/.relogin.lock
 monitors/.relogin.mutex

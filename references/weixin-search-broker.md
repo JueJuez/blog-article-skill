@@ -1,7 +1,9 @@
 # 微信搜一搜 · 浏览器 CDP + weread broker 实测
 
-> 状态：**P0 实测（2026-12-02）**，已验证「搜索 + 文章列表 + 翻页」，并已封装为跨项目技能
-> brain **`content/wechat-search`**（commit `83cd74e`，安装到 ZCode 用户级 `~/.zcode/skills/wechat-search/`）。
+> 状态：**P0 实测（2026-12-02）**，已验证「搜索 + 文章列表 + 翻页」；2026-12-10 brain 把
+> `content/wechat-search` 合并进 **`content/wechat-content`**（web 默认 / 客户端通道），
+> 安装到 ZCode 用户级 `~/.zcode/skills/wechat-content/`；原 `wechat-search` 目录已不存在。
+> 项目统一入口 `scripts/wechat_skill.py search|fetch`。
 > 结论：微信搜一搜可以在普通 Chrome 里访问，底层走 **weread 的 `wx_search_broker_proxy`**；
 > 只要 weread 登录态有效，就能拿到结构化文章列表（含永久 mp 直链），**不需要 GUI 自动化、不需要公众号后台**。
 > 相关：`references/mp-backend-cdp.md`（公众号后台 CDP）、`references/weread-direct-source.md`（weread 登录/风控）。
@@ -100,12 +102,30 @@ Referer: https://search.weixin.qq.com/   (浏览器自动带)
 
 ## 4. 生产化（已落地为跨项目技能）
 
-1. **brain `content/wechat-search`**（2026-12-02，commit `83cd74e`）：
+1. **brain `content/wechat-content`**（2026-12-10 合并重构；前身 `content/wechat-search`，commit `83cd74e`）：
    - `search`：关键词 → broker 分页 → 结构化结果（标题/账号/时间/摘要/直链/热度），支持 `--since`、`--sort latest|hot`、`--pages`。
    - `fetch`：从搜索结果或显式 URL 抓 mp 正文到 `articles/*.md`（CDP 抽 `#js_content`），供拆解。
    - `brief`：语义拆解由 agent 按 `references/brief-template.md` 写（结构/观点/素材/跨篇综合），不自动生成。
-   - 项目侧调用：`python ~/.zcode/skills/wechat-search/scripts/wechat_search.py ... --json`。
+   - 项目侧调用：`python scripts/wechat_skill.py search --query "..." --json` / `fetch --url "..." --json`
+     （底层 `~/.zcode/skills/wechat-content/scripts/wechat_search.py`）。
+   - ⚠️ 2026-12-10 实测：统一入口 `wechat_content.py` 的 `fetch` / `quota` / `login` 子命令因
+     `argparse.REMAINDER` 遇首个 `--xxx` 会报 unrecognized，项目适配器因此直调 `wechat_search.py`；
+     不要照抄 `wechat_content.py fetch --url ...` 的示例。
 2. **登录**：技能内置 weread 登录态检查 / 静默续期 / 扫码；`wr_rt` 失效时 `login --wait 600`。
 3. **风控**：日预算（broker 20 次 / 正文 10 篇）、页间 ≥10s、默认 1~2 页；遇 `-2010`/验证码停手，不自动重试。
 4. **筛选**：当前客户端过滤（文章 + `--since` + `--sort`）；服务端筛选参数形态待抓。
 5. **去重**：按 `docID` + `doc_url` 双层；结果缓存由调用方决定（技能只输出 JSON/正文文件）。
+
+## 5. 2026-12-10 复测与通道边界
+
+- **web 实测**（本机，消耗搜索 1/20、正文 1/10）：`search --query "增额寿" --pages 1 --sort latest`
+  返回 15 条，含 `title/account/publish_time/url/doc_id`，URL 是永久 mp 直链；
+  `fetch --url` 抓正文 `ok`，1322 字，落盘 markdown 4594 字节（frontmatter 含标题/公众号/发布时间）。
+- **登录态**：`wr_skey=True wr_rt=True logged_in=True`，当日配额从 0/20 起测；正文不占 weread 搜索配额。
+- **客户端通道**（`wechat-content` 新增，2026-12-10 实机记录）：
+  - 搜一搜结果默认落在「账号」tab；关键词命中公众号时 `articles=0`，脚本里 `TabX/TabY` 定义了但未用于切「文章」tab。
+  - 抓文章走「账号卡 → 公众号主页（同一 `WeChatAppEx` 窗口）→ 文章卡」：`open --account "<号>"` 返回首页约 20 条 OCR 标题（无链接），再 `open --title "<标题>" --copy-url`。
+  - 正文/留言用 `copy`（必须滚到底、出现「已无更多数据」；窗口在前台）；链接用 `url`（标题栏 `⋯` → 复制链接）。
+  - 限制：Windows-only、前台窗口、一次约 20 条、列表无链接；**不接无人值守监控**，只用于人工调研/补抓。
+- **按号历史列表**：公众号后台 `appmsgpublish` 仍受 `200013` 频控（见 `references/mp-backend-cdp.md`），
+  不能作为全量历史源；按号每日增量仍走 `monitors/weread.py`。

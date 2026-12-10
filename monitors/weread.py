@@ -18,7 +18,8 @@
     管线走 mp.weixin.qq.com 直链抓正文（风险隔离：weread 每号每天只 1~2 次列表请求）
 
 开关：WEREAD_SOURCE_ENABLED（run.py 读，默认 0）。订阅名单复用 subscriptions.json 的
-wechat 列表，bookId 映射独立维护（BOOK_ID_FALLBACK + monitors/.mp_cache.json 反查）。
+wechat 列表，bookId 映射独立维护（BOOK_ID_FALLBACK + .mp_cache.json 反查 +
+.mp_bookid_cache.json 在线解析缓存；新增号用 scripts/wechat_skill.py resolve）。
 历史补全（「公众号补全 / 补到什么时候」）：run.py --weread-backfill --names X --since 日期。
 """
 from __future__ import annotations
@@ -39,8 +40,10 @@ LIST_API = "/web/mp/articles?bookId={book_id}&offset={offset}"
 MP_URL = "https://mp.weixin.qq.com/s/{token}"
 
 MP_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".mp_cache.json")
-# bookId 兜底表（.mp_cache.json 缺失/损坏时用；来源 references/weread-direct-source.md §6。
-# 无在线解析途径，新增号需手工在微信读书页面请求里抄 MP_WXS_ id）
+# 在线解析缓存（scripts/wechat_skill.py resolve 写入；旧代理时代没有，2026-12-10 起）
+BOOKID_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".mp_bookid_cache.json")
+# bookId 兜底表（两个缓存都缺失/损坏时用；来源 references/weread-direct-source.md §6。
+# 新增号用 scripts/wechat_skill.py resolve --name 在线解析，不再手工抄 MP_WXS_ id）
 BOOK_ID_FALLBACK = {
     "中金点睛": "MP_WXS_3270332840",
     "DeepVan的逃生地牢": "MP_WXS_3905719449",
@@ -312,11 +315,21 @@ def review_to_item(review: dict, mp_name: str, category: str = "") -> dict | Non
     }
 
 
+def _load_bookid_cache() -> dict:
+    """读 scripts/wechat_skill.py resolve 写的在线解析缓存；容忍缺失/损坏。"""
+    try:
+        from shared.wechat_skills import load_bookid_cache
+        return load_bookid_cache(BOOKID_CACHE_PATH)
+    except Exception:
+        return {}
+
+
 def resolve_book_ids(subs: dict) -> list:
     """subscriptions.json 的 wechat 名单 → weread 条目 [{name, book_id, category}]。
 
     bookId 解析顺序：BOOK_ID_FALLBACK 硬编码表 → monitors/.mp_cache.json 按 share_url
-    反查（旧代理时代的映射缓存，仍有效）。解析不到的号打 warn 跳过。
+    反查（旧代理时代的映射缓存）→ monitors/.mp_bookid_cache.json 按名称（在线解析缓存）。
+    解析不到的号打 warn 跳过。
     """
     cache = {}
     try:
@@ -327,13 +340,17 @@ def resolve_book_ids(subs: dict) -> list:
                 cache[share_url] = info["id"]
     except Exception:
         pass
+    online = _load_bookid_cache()
     entries = []
     for w in subs.get("wechat", []):
         name = w.get("name", "")
-        book_id = BOOK_ID_FALLBACK.get(name) or cache.get(w.get("share_url", ""))
+        book_id = (BOOK_ID_FALLBACK.get(name)
+                   or cache.get(w.get("share_url", ""))
+                   or (online.get(name) or {}).get("book_id"))
         if not book_id:
-            print(f"[weread] 「{name}」无 bookId 映射（硬编码表/mp_cache 均未命中），跳过。"
-                  f"新增号请手工在微信读书页面请求里抄 MP_WXS_ id 更新 BOOK_ID_FALLBACK",
+            print(f"[weread] 「{name}」无 bookId 映射（硬编码表/mp_cache/mp_bookid_cache 均未命中），跳过。"
+                  f"新增号请运行 `python scripts/wechat_skill.py resolve --name \"{name}\"` "
+                  f"在线解析（需公众号后台登录态）",
                   file=sys.stderr)
             continue
         entries.append({"name": name, "book_id": book_id, "category": w.get("category", "")})

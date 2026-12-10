@@ -71,7 +71,8 @@ issue #442 里值得记住的两句：
 3. **公众平台后台接口** `searchbiz`（拿 fakeid）+ `appmsgpublish`（拿文章列表）
    → **能拿任意公众号的全量历史文章**。条件：自己注册公众号 + 扫码登录后台；
    session 约 **4 天**过期、有频控；目标号若关闭「允许搜索」则无效；付费/关注可见文章拿不到。
-   本项目已封装为跨项目技能 `wechat-cdp`；`appmsgpublish` 当前新号 `200013` 频控，见 `references/mp-backend-cdp.md`
+   本项目已封装为跨项目技能 `selfmedia-backend`（2026-12-10 起；项目入口 `scripts/wechat_skill.py`）；
+   `appmsgpublish` 当前新号 `200013` 频控，见 `references/mp-backend-cdp.md`
 4. **RSS 中转服务**（wewe-rss / RSSHub 类）：第三方，已死则不可用
 5. **客户端抓包**（mitmproxy + 短期凭证）：适合单次批量导出，不适合长期
 6. **搜狗微信** `weixin.sogou.com`：有 SNUID Cookie 校验、易弹验证码，且返回的是**带时效 key 的临时链接**（几小时失效）——不推荐

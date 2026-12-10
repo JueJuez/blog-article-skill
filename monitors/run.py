@@ -169,7 +169,8 @@ WECHAT_SOURCE_ENABLED = os.environ.get("WECHAT_SOURCE_ENABLED", "0") == "1"
 # weread 直连公众号源总开关（PLAN-20260919，wewe-rss 死代理的接替）。默认 0：
 # 微信读书列表接口需扫码登录态，且每日多打 4 个列表请求，经用户显式开启才参与每日增量。
 # 开启后：订阅名单仍取 subscriptions.json 的 wechat 列表，bookId 映射独立维护在
-# monitors/weread.py（BOOK_ID_FALLBACK + .mp_cache.json）；正文走 mp 直链，不经 weread。
+# monitors/weread.py（BOOK_ID_FALLBACK + .mp_cache.json + .mp_bookid_cache.json）；
+# 正文走 mp 直链，不经 weread。
 WEREAD_SOURCE_ENABLED = os.environ.get("WEREAD_SOURCE_ENABLED", "0") == "1"
 # ---- scys（生财有术）日常监控（「跑一下」第三源，2026-08-20 接入） ----
 # 复用 scripts/scys_batch_fetch.py 入口按领域增量抓新帖。窗口默认 7 天而非 1 天：
@@ -1483,7 +1484,8 @@ def cmd_weread_backfill(args, subs: dict, state: dict) -> None:
     entries = [e for e in resolve_book_ids(subs) if e["name"] in names]
     missing = [n for n in names if n not in {e["name"] for e in entries}]
     if missing:
-        print(f"[warn] 无 bookId 映射，跳过：{'/'.join(missing)}（手工抄 MP_WXS_ id 后再补）",
+        print(f"[warn] 无 bookId 映射，跳过：{'/'.join(missing)}"
+              f"（先跑 scripts/wechat_skill.py resolve --name <号> 在线解析）",
               file=sys.stderr)
     if not entries:
         return
