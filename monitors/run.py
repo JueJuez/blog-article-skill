@@ -247,15 +247,18 @@ def run_scys_daily(entries: list, mode: str = "auto", session=None) -> None:
         time.sleep(3)
 
 
-def _decide_retry_or_drop(it: dict, max_retry: int):
+def _decide_retry_or_drop(it: dict, max_retry: int, drop_reason=None):
     """抓取正文失败后的处置决策。返回 ("retry", item_with_count) 或 ("drop", reason)。
 
     - 累计失败次数 < max_retry：继续重试（写入 refetch_next，下次优先重抓）
     - 累计失败次数 >= max_retry：判定不可抓取，移出队列并给出原因（由调用方上报用户）
+    - drop_reason：可选，接收累计次数、返回原因文案的函数；缺省为公众号扫码墙口径，
+      B站 ASR 分支传自己的文案（2026-12-06）
     """
     cnt = int(it.get("refetch_count", 0)) + 1
     if cnt >= max_retry:
-        reason = (f"连续 {cnt} 次抓取正文为空（疑似微信扫码墙 / 限流 / 文章已删除），"
+        reason = (drop_reason(cnt) if drop_reason else
+                  f"连续 {cnt} 次抓取正文为空（疑似微信扫码墙 / 限流 / 文章已删除），"
                   f"已停止自动重试")
         return ("drop", reason)
     new_it = {k: it[k] for k in it if k != "content"}
@@ -1244,10 +1247,23 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
         for it in asr_deferred:
             _txt = _asr_results.get(it["url"])
             if not _txt:
-                # ASR 兜底也失败 → 走状态机重试（pending_refetch，与公众号同源），不静默丢弃
-                print(f"[asr-fail] {it['title']}（ASR 兜底失败，入重试队列）")
-                refetch_next.append({k: it[k] for k in it if k != "content"})
+                # ASR 兜底也失败 → 走与公众号同一套有界重试状态机（pending_refetch），不静默丢弃。
+                # 2026-12-06 修复：此前这里直接回写、不计失败次数，源无人声的动画/音乐短片
+                # （任何 ASR 都无解，RULES §4.4）会每轮重下重转、永远重试；现在到上限即移出并上报。
+                _decision, _payload = _decide_retry_or_drop(
+                    it, WECHAT_MAX_REFETCH,
+                    drop_reason=lambda n: (f"连续 {n} 轮 ASR 无结果（视频无 CC 字幕，疑似无人声的"
+                                           f"动画/音乐短片，或音频不可转写），已停止自动重试"))
                 stats["error"] += 1
+                if _decision == "drop":
+                    dropped.append({"title": it.get("title", ""),
+                                    "mp_name": it.get("mp_name", "") or it.get("sub_name", ""),
+                                    "url": it.get("url", ""), "reason": _payload})
+                    print(f"[asr-drop] {it['title']}（{_payload}）")
+                    continue
+                print(f"[asr-fail] {it['title']}（ASR 兜底失败，入重试队列 "
+                      f"{_payload.get('refetch_count')}/{WECHAT_MAX_REFETCH}）")
+                refetch_next.append(_payload)
                 continue
             # ASR 成功 → 用转写文本走 P1 路径总结（避免二次下载音频）
             _summarize_video_item(it, obsidian, stats, transcript=_txt)
@@ -1263,8 +1279,8 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
 
     # 不可抓取（墙文/已删除/持续限流）明确上报，避免静默丢失用户订阅内容
     if dropped:
-        print(f"\n⚠️ 以下 {len(dropped)} 篇连续 {WECHAT_MAX_REFETCH} 次抓不到正文，已移出重试队列"
-              f"（不再自动重试；如需总结请手动粘贴原文）：")
+        print(f"\n⚠️ 以下 {len(dropped)} 篇连续 {WECHAT_MAX_REFETCH} 次拿不到正文（抓取为空 / ASR 无结果），"
+              f"已移出重试队列（不再自动重试；如需总结请手动粘贴原文或字幕）：")
         for d in dropped:
             print(f"   - 《{d['title']}》｜{d['mp_name']}｜{d['url']}")
             print(f"     └ 原因：{d['reason']}")

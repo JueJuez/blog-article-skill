@@ -38,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 让 shared 包可导入
 from login_cdp_fetch import discover_chrome_devtools, write_output
 from shared.feishu_ext import collect_full_text  # 飞书 bear 容器增量滚动（2026-10-25 永久修复）
+from shared.scys_dead_source import (LOGIN_MARKERS, append_dead_ledger, dead_record,
+                                     dead_source_reason)
 from shared.cdp_session import SharedCdpSession, extract_body, page_html
 from prompts.classify import classify_note_type
 from prompts.templates import QUALITY_GATE_SELFCHECK, get_note_prompt, source_chars_of
@@ -147,7 +149,11 @@ def _record_owner(url: str, project: str) -> None:
         CROSS_TAG_SEEN_PATH.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-LOGIN_MARKERS = ["立即登录", "登录后查看", "请登录", "成为会员", "开通会员", "订阅后"]
+# LOGIN_MARKERS 的单一真源在 shared/scys_dead_source（与死源判定共用同一份，上面已 import）
+
+# 死源（帖子页打不开）连续到这个篇数 → 视为登录态/站点级异常而非个别死帖，
+# 本域本轮中止、余下不记 done，交人核对；判据见 shared/scys_dead_source
+DEAD_STREAK_STOP = 2
 
 # 列表为空（疑似登录墙/临时空）后：保持当前页面打开、让用户扫码，间隔重试
 LIST_EMPTY_RETRIES = 3
@@ -607,13 +613,22 @@ class ScysBatchFetcher:
         page.wait_for_timeout(8000)
         title = page.title()
         body = self._extract_body(page)
+        wall = [m for m in LOGIN_MARKERS if m in body]
+        result = {"topicId": topic_id, "url": url, "title": title,
+                  "chars": len(body), "login_wall": wall, "dead_reason": None}
+        # 死源（页面打不开）：外壳没有正文也没有帖内链接，不记图片台账、不跟进外链/站内
+        # 引用；外壳原文照常落盘留证，由 _run_once 记 done + 台账，不入待总结队列。
+        dead = dead_source_reason(title, body)
+        if dead:
+            dead_out = BASE / f"{re.sub(r'[^a-zA-Z0-9_-]+', '-', str(topic_id))}.md"
+            write_output(dead_out, url, title, body)
+            print(f"      [{topic_id}] {len(body)} 字 {dead}，死源不入队列 → {dead_out.name}")
+            return {**result, "dead_reason": dead, "external_docs": [],
+                    "related": [], "output": str(dead_out)}
         # D2：同一次页面读取里顺带记图片台账（只抽 <img> 元数据，不下载不识图）
         _record_images(url, html=page_html(page), kind="scys_cdp_html")
         links = self._collect_links(page)
         internal, external = self._classify(links)
-        wall = [m for m in LOGIN_MARKERS if m in body]
-        result = {"topicId": topic_id, "url": url, "title": title,
-                  "chars": len(body), "login_wall": wall}
 
         # 外部知识库跟进
         ext_docs = []
@@ -656,6 +671,8 @@ class ScysBatchFetcher:
 
         result["external_docs"] = ext_docs
         result["related"] = related
+        # ⚠️ 必须在外链循环之后赋值：上面循环把 slug / out 复用成了外链文件路径，
+        # 提前到循环前会让主帖正文覆盖写进外链文件（2026-12-06 实踩）。
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(topic_id))
         out = BASE / f"{slug}.md"
         write_output(out, url, title, body)
@@ -696,6 +713,7 @@ class ScysBatchFetcher:
         BASE.mkdir(parents=True, exist_ok=True)
         done_ids: set[str] = set(self.state.get("done", []))
         fetched = 0
+        dead_streak = dead_count = 0
         pending: list[dict] = []
 
         # 共享 CDP 会话：run.py 监控路径会注入同一个 SharedCdpSession（scys / 公众号 / 重试
@@ -741,7 +759,7 @@ class ScysBatchFetcher:
 
                 batch_at = random.randint(*BATCH_SIZE_RANGE)
                 pending = self._load_json(self.pending_path, default=[])
-                for it in todo:
+                for idx, it in enumerate(todo):
                     tid = str(it["topicId"])
                     print(f"  [{fetched + 1}/{len(todo)}] {it['showTitle'][:50]}")
                     _touch(sess)  # daemon 保活：每篇前刷一次 last_access
@@ -756,11 +774,27 @@ class ScysBatchFetcher:
                     done_ids.add(tid)
                     self.state["done"] = sorted(done_ids)
                     self._save_state()
-                    pending.append(build_pending_entry(r, self.name, it))
-                    self.pending_path.write_text(
-                        json.dumps(pending, ensure_ascii=False, indent=2), encoding="utf-8")
-                    _record_owner(r["url"], self.name)
                     fetched += 1
+                    if r.get("dead_reason"):
+                        # 死源（页面打不开）：记 done 防重抓 + 台账留痕，不入待总结队列。
+                        dead_streak += 1
+                        dead_count += 1
+                        append_dead_ledger(dead_record(
+                            topic_id=tid, url=r["url"], title=r["title"],
+                            list_title=it.get("showTitle") or "", project=self.name,
+                            reason=r["dead_reason"], by="scys_batch_fetch"))
+                        if dead_streak >= DEAD_STREAK_STOP:
+                            print(f"  ⚠️ 连续 {dead_streak} 篇页面打不开，疑似登录态/站点级异常"
+                                  f"而非个别死帖：本域本轮中止，余下 {len(todo) - idx - 1} 篇未抓"
+                                  f"（未记 done，下轮自动续）。已记台账 dead_sources.jsonl，"
+                                  f"核对后可从 state.json 的 done 移除重抓。")
+                            break
+                    else:
+                        dead_streak = 0
+                        pending.append(build_pending_entry(r, self.name, it))
+                        self.pending_path.write_text(
+                            json.dumps(pending, ensure_ascii=False, indent=2), encoding="utf-8")
+                        _record_owner(r["url"], self.name)
 
                     if fetched >= batch_at:
                         rest = random.uniform(*BATCH_REST)
@@ -779,7 +813,10 @@ class ScysBatchFetcher:
 
         # CdpAutomationProfile\Chrome 是持久化的全量副本，不删除；复制/复用逻辑统一在用户级 SKILL cdp-automation-profile（健康复用优先，仅 clone_is_fresh()=False 即 3 天 marker 才关 Chrome 全量复制）
 
-        print(f"[done] 本次抓取 {fetched} 篇，累计 {len(done_ids)} 篇，队列 {len(pending)} 待总结")
+        dead_note = (f"，其中 {dead_count} 篇页面打不开已跳过（台账 dead_sources.jsonl）"
+                     if dead_count else "")
+        print(f"[done] 本次抓取 {fetched} 篇{dead_note}，累计 {len(done_ids)} 篇，"
+              f"队列 {len(pending)} 待总结")
         return 0
 
 

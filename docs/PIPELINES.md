@@ -520,6 +520,8 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 
 **B站短视频跳过（2026-10-30）**：抓取侧按列表接口时长跳过 <`BILI_MIN_DURATION_SECS`（默认 60s）的视频（计 `video_short_skip`），不探测字幕、不耗 ASR、不进队列——碎片视频写不出 ≥`MIN_WORDS`(300) 的有据笔记。时长未知不拦；UP 批量补齐（§6）不受此阈值影响。
 
+**B站无字幕视频 ASR 失败的有界重试（2026-12-06）**：无 CC 视频 ASR 返回空时，`apply_summaries` 的 ASR 池失败分支走与公众号同一套跨轮状态机（`_decide_retry_or_drop`，上限 `WECHAT_MAX_REFETCH`，每轮计 1 次）——未到上限回写 `pending_refetch.json` 并带 `refetch_count`，到上限即移出并在轮次末尾「已移出重试队列」上报（`[asr-drop]`）。此前该分支直接回写、不计次数，源无人声的动画/音乐短片（任何 ASR 都无解，RULES §4.4）会每轮重下重转、永远重试（实测 6 条连续 3~4 轮）。回归 `tests/test_bili_asr_refetch_bounded.py`。同轮内「逐条 ASR + ASR 池」仍各试一次，未改。
+
 **UP 改名处理先例（2026-10-30 · 价投小猪仔→小猪仔步履不停）**：B站 API `owner.name` 实时反映改名，不改订阅表会导致路由把新名当名单外作者（系列误落【我的总结】/作者/，与【监控】历史分裂）。处置：① `subscriptions.json` 规范名跟随现名、旧名降 `aliases`；② 历史目录整体改名 + 错位笔记按同名系列归位；③ `summary_registry.json` 的 `filename`/`folder` 同步（注意个别条目是反斜杠路径，替换要兼容两种分隔符）；④ 存量笔记文件名与正文作者行统一新名（源视频标题里的旧名引用不动）。下次 UP 再改名照此办理。
 
 **主题根覆盖（2026-11-30）**：`monitors/archive_overrides.json` 的 `themes` 登记「主题根 → 账号清单」，`shared/routing.resolve_folder` 命中后直接落 `<主题根>/<账号>[/<系列>]`，跳过【监控】/【我的总结】默认树——用于把跨平台/跨来源的同一主题账号收进 vault 顶层一个主题目录（与 `销售/` 同级，可登记多个主题）。登记入口 `python scripts/archive_themes.py --add <主题> <账号>`（`--list` / `--remove` / `--check`；已在其他主题时须 `--move`）。监控、UP 补齐、播客、手贴都用同一路由；系统根不可占用；配置缺失即退回原路由，不影响落盘。模板 `monitors/archive_overrides.example.json`。
@@ -558,6 +560,7 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 
 **当前默认：提炼 → 写作 → 机械/内容门禁 → 落盘**（[用户确认的生效决定](decisions/DECISION-20261029-distill-write-default.md)）：
 1. `python scripts/filter_pending.py` 先清已总结项并刷新派工。`NOTE_DISTILL_DISPATCH` 默认开启，显式 `0` 可关闭；
+   scys 队列同时按 §7「帖子页打不开的死源」口径自动出队（报告 `dead_dropped`，台账 `dead_sources.jsonl`）；
    沿用现有 ≥10k 长度成本边界、内容类型路由（`shared/source_types.py`）与原分块；旧「数字密集/高数字量」熔断已于 2026-10-29 删除。
 2. 报告有 `needs_distill`、`incomplete`、`stale` 或 `stripped_needs_distill`（`next_action=distill_then_write`）时，先运行
    `python scripts/distill_prepare.py --queue <monitors|scys|JSON路径> --emit --out <任务目录>`，派提炼 Agent，
@@ -659,6 +662,7 @@ dry-run 默认，--apply 迁移并回写 summary_registry）。
 - 存量重抓 `scripts/feishu_ext_refetch.py` + `scripts/refetch_feishu_ext_batch.py`（飞书外链全文重抓 / 批量版；⚠️ URL 取 `<a href>` 或 `_ext` 文件头完整版，正文显示文本带 `...` 会 404）。
 - ⚠️ **该脚本成功门槛只有 ≥300 字** —— 抓一半也会打绿勾（妙记 bug 因此藏了一年）。已加行数哨兵 `THIN_LINES=30`（healthy 文件最少 69 行、中位 182 行，而 bug 态仅 4 行），低于则在结尾汇总告警；**不阻断生产，靠它把同类问题暴露出来**。
 - 🔴 真死源（飞书返回「页面不存在」且 URL 与原帖 `<a href>` 一致、三变体均 404）**直接放弃，不要反复重试**；区分方法与判据见 [决策记录](../docs/decisions/) 与 `memory/2026-10-26.md`。
+- **帖子页打不开的死源（2026-12-06 起自动处置，用户授权不再逐条询问）**：列表接口正常返回、详情页标题却停在站点默认值「生财官网·会员主题贴」且正文 <300 字、不含登录墙标记 → 判死源（判据单一真源 `shared/scys_dead_source.py`；2026-10-25、2026-12-01 两次实踩，外壳过去会原样进队列并永久滞留）。抓取端记 `done` 防重抓、**不入待总结队列**、不跟进外链，外壳原文照常落盘留证，并追加台账 `notes/_scraped/scys/dead_sources.jsonl`；**连续 2 篇**打不开视为登录态/站点级异常而非个别死帖——本域本轮中止并告警，余下不记 done（下轮自动续），**须人工核对台账后再继续**。`filter_pending.py` 对 scys 队列按同一口径自动出队（报告 `dead_dropped`；`--dry-run` 只预览不删）。判据任一不中一律不当死源：登录墙要停下来登录，真帖正文引用同一句报错文案也不受影响。回归 `tests/test_scys_dead_source.py`。
 
 ## 7.5 播客全量补齐管线（小宇宙/声湃 · 2026-11-28 建立，《不太保险》首跑）
 

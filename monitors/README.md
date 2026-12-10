@@ -73,6 +73,7 @@
 - **前提**：用户已在 Chrome 登录 scys.com。登录态抓取由 `scripts/scys_batch_fetch.py` 经 `SharedCdpSession` 自动完成（**健康复用优先（2026-09-10）**：克隆目录有活调试 Chrome 直接 `connect_over_cdp` 复用；仅 clone 陈旧/缺失（`clone_is_fresh()` 3 天 marker）才关 Chrome → 全量复制 profile 到非默认 `CdpAutomationProfile\Chrome` 目录 → 该目录调试端口启动 → `connect_over_cdp` 接管；登录态由复制的 cookie 继承），不影响公众号/B站。
 - **互斥**：`notes/_scraped/scys/.lock` 进程锁——「跑一下」的 scys 增量与「补齐scys」批量不会并发写坏 state/pending；**2026-08-25 起残留自动释放**（锁内记录 PID：持有进程已死 → 自动接管；PID 读不出/无 psutil → 锁龄超 6 小时接管），无需再手动删锁。
 - **临时停用**：把 `subscriptions.json` 的 `scys` 列表清空即可，其他源照跑。
+- **死帖自动清理（2026-12-06，用户授权不逐条询问）**：帖子页打不开（标题停在「生财官网·会员主题贴」、正文只剩「暂时无法打开这篇内容」）的帖子，抓取端记 `done` 但**不入待总结队列**，并记台账 `notes/_scraped/scys/dead_sources.jsonl`；连续 2 篇打不开则本域本轮中止并告警，需人工核对。队列里已有的同类外壳由 `filter_pending.py` 自动出队（报告 `dead_dropped`）。判据与边界见 `references/scys-fetch-sop.md` §3。
 
 ## 配置（`.env`）
 
@@ -130,6 +131,7 @@
 | `pending_summaries.json` | **有正文但无 AI**：等待外层派子 Agent 总结 | 外层派子 Agent 写稿 → `save_pending.py` → 编排方清队列 |
 
 - 不变量：`pending_summaries` 里的条目**必须携带真实正文**；若某条 raw 缺失 / 过短（限流空壳），`--refetch-only` 会自动把它**提升回 `pending_refetch`** 重抓。故 `--refetch-only` 是唯一抓取重试入口，`scripts/refetch_recover.py` 已删除（其职责被该提升逻辑吸收）。
+- **重试有上限（含 B站 ASR，2026-12-06）**：`pending_refetch` 条目带 `refetch_count`，跨轮累计到 `WECHAT_MAX_REFETCH`（默认 3）即移出队列并在轮次末尾上报原因。B站无字幕视频的 ASR 空结果同样走这套计数——此前不计次数，源无人声的动画/音乐短片会每轮重下重转、永远重试。轮末出现「已移出重试队列 / `[asr-drop]`」就是到上限了，属正常剔除（无人声短片任何 ASR 都无解），要救只能手动贴字幕。
 - 频率保护：`--refetch-only` 逐篇 `WECHAT_GAP=6s` + 抖动，避免再被限流。
 
 ## 系列课（2026-09-08 起去流程化）

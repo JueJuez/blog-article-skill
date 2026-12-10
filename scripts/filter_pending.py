@@ -8,6 +8,9 @@ auto重算type，manual保留；legacy不改，类型建议差异进入报告。
 现有机械/内容门禁与保存入口，不默认模型核对或补稿。
 多块源（>40k，`chunk_count>1` 且 ≥2 段）自动装配分节写作任务，报
 `sectioned_write_then_save`：按条目 prompt 的派工说明逐段写作→统稿→落盘（DECISION-20261105）。
+scys 死源（帖子页打不开、标题停在「生财官网·会员主题贴」的外壳）自动出队并记台账
+`notes/_scraped/scys/dead_sources.jsonl`，报告列在 `dead_dropped`；判据单一真源
+`shared/scys_dead_source.py`。--dry-run 只预览不删。
 """
 import json
 import os
@@ -124,20 +127,42 @@ def distill_prepare(e: dict, queue_path: str = "") -> str:
     return "stale" if rep["status"] == "stale_stripped" else "already"
 
 
-def _run_queue(path: str, filt, refresh: bool = True, dry_run: bool = False) -> dict:
+def _empty_report() -> dict:
+    return {"kept": 0, "dropped": 0, "prompt_refreshed": 0, "prompt_skipped": 0,
+            "dead_dropped": [], "titles": []}
+
+
+def _run_queue(path: str, filt, refresh: bool = True, dry_run: bool = False,
+               drop_dead: bool = False) -> dict:
+    """drop_dead 仅 scys 队列传 True：死源外壳自动出队并记台账（用户 2026-12-06 授权，
+    不再逐条询问）。dry_run 下只读预览——条目仍留在 keep/titles，仅报告 dead_dropped。"""
     if not os.path.exists(path):
-        return {"kept": 0, "dropped": 0, "prompt_refreshed": 0, "prompt_skipped": 0,
-                "titles": []}
+        return _empty_report()
     try:
         entries = json.load(open(path, encoding="utf-8"))
     except Exception:
-        return {"kept": 0, "dropped": 0, "prompt_refreshed": 0, "prompt_skipped": 0,
-                "titles": []}
+        return _empty_report()
     if not isinstance(entries, list):
-        return {"kept": 0, "dropped": 0, "prompt_refreshed": 0, "prompt_skipped": 0,
-                "titles": []}
+        return _empty_report()
+    dead: list = []
     # 只读预览不调用可能迁移旧登记表的去重读取入口。
-    keep, dropped = (entries, []) if dry_run else filt(entries)
+    if dry_run:
+        keep, dropped = entries, []
+    else:
+        keep, dropped = filt(entries)
+    if drop_dead:
+        from shared.scys_dead_source import append_dead_ledger, dead_queue_entry
+        rest = []
+        for e in keep:
+            d = dead_queue_entry(e)
+            if not d:
+                rest.append(e)
+                continue
+            dead.append(d)
+            if not dry_run:
+                append_dead_ledger(d)
+        if not dry_run:
+            keep = rest
     differences = [d for e in keep if (d := type_difference(e))]
     refreshed = skipped = 0
     if refresh:
@@ -155,12 +180,12 @@ def _run_queue(path: str, filt, refresh: bool = True, dry_run: bool = False) -> 
             r = distill_prepare(e, queue_path=path)
             distill[r] = distill.get(r, 0) + 1
     # stripped 也要写回：条目里的失效材料包块被剥掉了，不落盘等于白剥
-    if not dry_run and (dropped or refreshed or distill["prepared"] or distill["stale"]
+    if not dry_run and (dropped or dead or refreshed or distill["prepared"] or distill["stale"]
                         or distill["stripped"] or distill["stripped_needs_distill"]
                         or distill["sectioned"]):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(keep, f, ensure_ascii=False, indent=2)
-    return {"kept": len(keep), "dropped": len(dropped),
+    return {"kept": len(keep), "dropped": len(dropped) + len(dead),
             "prompt_refreshed": refreshed, "prompt_skipped": skipped,
             "distill": distill,
             "next_action": ("preview_only" if dry_run else
@@ -169,6 +194,7 @@ def _run_queue(path: str, filt, refresh: bool = True, dry_run: bool = False) -> 
                             else "sectioned_write_then_save" if distill["sectioned"]
                             else "write_then_save"),
             "type_differences": differences, "dry_run": dry_run,
+            "dead_dropped": dead,
             "titles": [e.get("title", "") for e in keep]}
 
 
@@ -181,7 +207,8 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
     result = {
         "monitors": _run_queue(PENDING_PATH, filter_monitors, dry_run=args.dry_run),
-        "scys": _run_queue(SCYS_PENDING_PATH, filter_scys, dry_run=args.dry_run),
+        "scys": _run_queue(SCYS_PENDING_PATH, filter_scys, dry_run=args.dry_run,
+                           drop_dead=True),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
