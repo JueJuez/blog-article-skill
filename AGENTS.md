@@ -15,7 +15,7 @@
 |---|---|
 | 总结文章链接、原文、视频或字幕 | PIPELINES §2；文章 `articles/run.py`，视频 `videos/run.py` |
 | 跑一次 / 跑监控 | PIPELINES §4；默认 B站 + scys，公众号单独 `--mode wechat-client`（优先，微信前台）或 `--mode weread`（备用）。跑完若要验证接地：按 §3.9 跑 `audit_note_grounding.py --recent-hours 6` + 消费异步复审队列 |
-| 公众号每日增量（微信客户端） | `python monitors/run.py --mode wechat-client --apply`；首跑建首屏基线（实际识别条数，通常 <20），`--client-include-baseline` 连首屏一起总结，`--names <号>` 单号调试；P0/P1 已实现，单步链路与单号首跑基线已实机通过（16.5s），批量取链接与全自动入口待干净前台验收；运行前把 ZCode/Chrome 等前台窗口最小化，运行期间不要用鼠标键盘；见 [wechat-client-monitor](references/wechat-client-monitor.md) |
+| 公众号每日增量（微信客户端） | `python monitors/run.py --mode wechat-client --apply`；首跑建首屏基线（实际识别条数，通常 <20），`--client-include-baseline` 连首屏一起总结，`--names <号>` 单号调试；2026-12-11 全量端到端已验证（2 号约 27.5s，冷启动 27.6s；单号搜索 3.7s/打开主页 4.2s/关标签 1.3s），搜索默认走 UIA 标题校验，账号卡命中已修（精确等名/首卡描述行锚点），每号处理完自动关主页标签；运行前把 ZCode/Chrome 等前台窗口最小化，运行期间不要用鼠标键盘；见 [wechat-client-monitor](references/wechat-client-monitor.md) |
 | 关注 / 订阅账号 | [监控说明](monitors/README.md)；B站走 `--subscribe` 查重，不手改名单 |
 | 新增公众号 / 解析 bookId | `scripts/wechat_skill.py resolve --name "<公众号>"`（底层跨项目技能 `selfmedia-backend`：`searchbiz` → fakeid → `MP_WXS_`，结果缓存 `monitors/.mp_bookid_cache.json`）；不再手工抄 id；见 [mp-backend-cdp](references/mp-backend-cdp.md) |
 | 微信搜一搜 / 同业文章调研 | `scripts/wechat_skill.py search` → `fetch`（底层跨项目技能 `wechat-content` 的 web 通道）；按 `brief-template` 拆解；见 [weixin-search-broker](references/weixin-search-broker.md) |

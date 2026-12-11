@@ -393,24 +393,41 @@ def client_preflight(info: dict | None = None) -> dict:
     return {"ok": True, "reason": "", "windows": windows, "main": main}
 
 
-def client_ensure_search(*, topmost: bool = True, timeout: int = 180) -> dict:
-    """确保有一个可复用的搜一搜窗口；优先复用 existing_search。"""
+def client_ensure_search(*, topmost: bool = True, no_text: bool = False,
+                         timeout: int = 180) -> dict:
+    """确保有一个可复用的搜一搜窗口；优先复用 existing_search。
+
+    no_text=True 时用 UIA 标签页标题判断，跳过 Ctrl+A/C 读全文（监控快路径）。
+    """
     args = ["ensure-search", "--json"]
     if topmost:
         args.append("--topmost")
+    if no_text:
+        args.append("--no-text")
     return _client_call(args, "确保搜一搜窗口", timeout=timeout)
 
 
 def client_search_account(name: str, *, rounds: int = 1, topmost: bool = False,
-                          timeout: int = 240) -> dict:
-    """打开/复用搜一搜结果页，查询公众号名；返回技能 JSON（客户端结果/articles 可能为 0）。"""
+                          read_text: bool = True, timeout: int = 240) -> dict:
+    """打开/复用搜一搜结果页，查询公众号名；返回技能 JSON（客户端结果/articles 可能为 0）。
+
+    read_text=False 时只要求页面就位（UIA 标签页标题校验），不读全文/不解析；
+    监控只需要结果页，可省 2-3s 且避开搜索框焦点导致的复制失败。
+    """
     if not (name or "").strip():
         raise ValueError("公众号名称不能为空")
     args = ["search", "--query", name.strip(), "--via", "client",
             "--rounds", str(max(1, int(rounds))), "--json"]
     if topmost:
         args.append("--topmost")
+    if not read_text:
+        args.append("--no-text")
     return _client_call(args, f"微信搜一搜（{name}）", timeout=timeout)
+
+
+def client_close_tab(*, timeout: int = 60) -> dict:
+    """关闭当前公众号主页标签（Ctrl+W）；当前是搜一搜页时不动。"""
+    return _client_call(["open", "--close-tab"], "关闭公众号主页标签", timeout=timeout)
 
 
 def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 8,

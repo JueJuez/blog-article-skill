@@ -168,10 +168,13 @@ class ClientRunner:
 
     def ensure_search(self) -> dict:
         """确保有可复用的搜一搜窗口（P0：不再每次从主窗口搜索框进）。"""
-        return wx.client_ensure_search(topmost=WECHAT_CLIENT_TOPMOST)
+        return wx.client_ensure_search(topmost=WECHAT_CLIENT_TOPMOST, no_text=True)
 
     def search_account(self, name: str) -> dict:
-        return wx.client_search_account(name, topmost=WECHAT_CLIENT_TOPMOST)
+        # read_text=False：只用 UIA 标签页标题确认结果页，不读全文（省时且稳）。
+        return wx.client_search_account(
+            name, topmost=WECHAT_CLIENT_TOPMOST, read_text=False,
+        )
 
     def open_account(self, name: str) -> dict:
         return wx.client_open_account(
@@ -206,6 +209,10 @@ class ClientRunner:
 
     def close_window(self) -> dict:
         return wx.client_close_window()
+
+    def close_profile_tab(self) -> dict:
+        """关闭当前公众号主页标签，留下搜一搜结果页给下一个号复用。"""
+        return wx.client_close_tab()
 
 
 def _new_health() -> dict:
@@ -436,6 +443,12 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     _set_baseline(state, key, baseline_titles)
                     health["baseline"].append(account)
                     health["ok"] += 1
+                    close_tab = getattr(runner, "close_profile_tab", None)
+                    if close_tab:
+                        try:
+                            close_tab()
+                        except Exception as exc:
+                            health["warnings"].append((account, "close_tab", str(exc)[:120]))
                     continue
 
                 boundary = seen | baseline
@@ -577,6 +590,12 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     if not current_items:
                         break
 
+                close_tab = getattr(runner, "close_profile_tab", None)
+                if close_tab:
+                    try:
+                        close_tab()
+                    except Exception as exc:
+                        health["warnings"].append((account, "close_tab", str(exc)[:120]))
                 health["pages"] += account_pages
                 health["ok"] += 1
                 _touch(state, key)
