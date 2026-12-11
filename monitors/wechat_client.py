@@ -97,8 +97,11 @@ def _is_title(text: str) -> bool:
     return True
 
 
-def _parse_items(payload: dict, account: str) -> list[dict]:
-    """技能 JSON → [{text, norm, pinned}]；按 norm 去重并保留页面顺序。"""
+def _parse_items(payload: dict, account: str, health: dict | None = None) -> list[dict]:
+    """技能 JSON → [{text, norm, pinned}]；按 norm 去重并保留页面顺序。
+
+    付费文章（列表带「付费」标记）跳过：正文不可见，抓了也无法总结（2026-12-11）。
+    """
     out: list[dict] = []
     seen: set[str] = set()
     for raw in (payload or {}).get("items") or []:
@@ -106,6 +109,10 @@ def _parse_items(payload: dict, account: str) -> list[dict]:
             continue
         text = str(raw.get("text") or "").strip()
         if not _is_title(text) or text == account:
+            continue
+        if raw.get("paid"):
+            if health is not None:
+                health["paid_skip"] = int(health.get("paid_skip") or 0) + 1
             continue
         norm = _norm_title(text)
         if not norm or norm in seen:
@@ -233,6 +240,7 @@ def _new_health() -> dict:
         "opened": 0,
         "first_run": 0,
         "stock_skip": 0,
+        "paid_skip": 0,
         "elapsed": 0.0,
         "timings": {"search": 0.0, "account": 0.0, "batch": 0.0, "pages": 0.0},
         "accounts_detail": [],
@@ -251,6 +259,8 @@ def format_health(health: dict) -> str:
         seg += f" · 首跑抓取 {health['first_run']}"
     if health.get("stock_skip"):
         seg += f" · 存量跳过 {health['stock_skip']}"
+    if health.get("paid_skip"):
+        seg += f" · 付费跳过 {health['paid_skip']}"
     if health.get("skipped"):
         seg += f" · 跳过 {'/'.join(health['skipped'])}"
     warnings = health.get("warnings") or []
@@ -465,12 +475,12 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                 t0 = time.time()
                 first_payload = _retry_focus(runner, lambda: runner.open_account(account))
                 health["timings"]["account"] += time.time() - t0
-                page_items = _parse_items(first_payload, account)
+                page_items = _parse_items(first_payload, account, health)
                 if not page_items and first_run:
                     # 首跑首屏偶发 OCR 空（页面还在渲染）：补一次开局页，避免漏掉置顶/首篇。
                     time.sleep(0.5)
                     first_payload = _retry_focus(runner, lambda: runner.open_account(account))
-                    page_items = _parse_items(first_payload, account)
+                    page_items = _parse_items(first_payload, account, health)
                 if not page_items and not first_payload.get("ok"):
                     raise WechatClientError("主页未打开或没有识别到文章标题")
 
@@ -567,7 +577,7 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                                 raise WechatClientError(f"批量取链接失败：{batch_error}")
                             # 批量脚本关闭后已带回主页列表，不再为刷新另起进程。
                             current_items = _parse_items(
-                                {"items": payload.get("items") or []}, account
+                                {"items": payload.get("items") or []}, account, health
                             )
                             if not current_items:
                                 t0 = time.time()
@@ -638,7 +648,7 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     current_page += 1
                     account_pages += 1
                     t0 = time.time()
-                    current_items = _parse_items(runner.page(current_page), account)
+                    current_items = _parse_items(runner.page(current_page), account, health)
                     health["timings"]["pages"] += time.time() - t0
                     if not current_items:
                         break

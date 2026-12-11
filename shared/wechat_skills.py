@@ -473,6 +473,18 @@ def client_scroll_home(page: int, *, steps: int = 4, max_items: int = 20,
     )
 
 
+def client_scroll_next(*, steps: int = 4, max_items: int = 20,
+                       min_title_len: int = 8, timeout: int = 120) -> dict:
+    """原地向下滚一屏（不回顶部），返回当前可见文章。"""
+    return _client_call(
+        ["open", "--scroll-next",
+         "--scroll-steps", str(max(1, int(steps))),
+         "--max-items", str(max(1, int(max_items))),
+         "--min-title-len", str(max(1, int(min_title_len)))],
+        "公众号主页向下滚一屏", timeout=timeout,
+    )
+
+
 def client_open_article(title: str, *, timeout: int = 240) -> dict:
     """点开主页文章 → 复制 mp 链接 → 关闭返回主页。"""
     if not (title or "").strip():
