@@ -23,8 +23,9 @@ from monitors import run as run_mod  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _no_real_sleep(monkeypatch):
-    """客户端源有号间/篇间停顿；单测里全部跳过。"""
+    """客户端源有号间/篇间停顿；单测里全部跳过；默认不查真实总结登记表。"""
     monkeypatch.setattr(wc.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(wc, "_is_summarized_url", lambda _url: False)
 
 
 def _titles(*titles, pinned=()):
@@ -89,15 +90,17 @@ def test_parse_items_filters_metadata_and_dedupes():
     assert [x["text"] for x in parsed] == ["这是一篇正常的长标题文章"]
 
 
-def test_first_run_baselines_without_opening_articles():
+def test_first_run_fetches_latest_20_and_sets_baseline():
+    """2026-12-11 起首跑默认抓最近 20 篇并交给 apply_summaries，不再只建基线。"""
     runner = FakeRunner({0: _titles(*[f"第{i}篇公众号文章标题" for i in range(25)])})
     state = {"sources": {}}
     items, health = wc.discover_wechat_client(state, [_entry()], runner=runner)
 
-    assert items == []
+    assert len(items) == 20
     assert health["baseline"] == ["测试号"]
-    assert health["new"] == 0
-    assert runner.opened == []
+    assert health["first_run"] == 20
+    assert health["new"] == 20
+    assert len(runner.opened) == 20
     key = wc._source_key(_entry())
     seen = state["sources"][key]["seen"]
     baseline = state["sources"][key]["baseline"]
@@ -105,6 +108,39 @@ def test_first_run_baselines_without_opening_articles():
     assert len(baseline) == 20
     # 2026-12-11：不再每号关闭 AppEx（会把常驻搜一搜窗口一起关掉）。
     assert runner.closed_windows == 0
+
+
+def test_first_run_scrolls_pages_until_limit():
+    """首屏不够 20 时要跨页继续，凑满 run_limit 即停。"""
+    runner = FakeRunner({
+        0: _titles(*[f"第0页第{i}篇文章" for i in range(10)]),
+        1: _titles(*[f"第1页第{i}篇文章" for i in range(10)]),
+        2: _titles("不该再打开的第2页文章"),
+    })
+    state = {"sources": {}}
+    items, health = wc.discover_wechat_client(state, [_entry()], runner=runner, max_pages=5)
+
+    assert len(items) == 20
+    assert health["first_run"] == 20
+    assert 1 in runner.page_calls
+    assert all("第2页" not in x["title"] for x in items)
+
+
+def test_client_baseline_only_skips_articles():
+    """--client-baseline-only 保留旧行为：只写首屏基线，不打开文章。"""
+    runner = FakeRunner({0: _titles(*[f"第{i}篇公众号文章标题" for i in range(25)])})
+    state = {"sources": {}}
+    items, health = wc.discover_wechat_client(
+        state, [_entry()], baseline_only=True, runner=runner
+    )
+
+    assert items == []
+    assert health["baseline"] == ["测试号"]
+    assert health["first_run"] == 0
+    assert runner.opened == []
+    key = wc._source_key(_entry())
+    assert len(state["sources"][key]["seen"]) == 20
+    assert len(state["sources"][key]["baseline"]) == 20
 
 
 def test_incremental_processes_only_titles_before_boundary():
@@ -195,18 +231,47 @@ def test_client_unavailable_skips_all_without_clicking():
     assert health["errors"][0][1] == "unavailable"
 
 
-def test_include_baseline_processes_first_page_only():
+def test_first_run_default_processes_visible_articles():
     runner = FakeRunner({0: _titles("首跑也要总结的文章一", "首跑也要总结的文章二")})
     state = {"sources": {}}
     items, health = wc.discover_wechat_client(
-        state, [_entry()], include_baseline=True, max_pages=5, runner=runner
+        state, [_entry()], max_pages=5, runner=runner
     )
 
     assert len(items) == 2
     assert health["new"] == 2
-    assert health["baseline"] == []
+    assert health["baseline"] == ["测试号"]
+    assert health["first_run"] == 2
     assert all(wc._norm_title(x["title"]) in state["sources"][wc._source_key(_entry())]["seen"]
                for x in items)
+
+
+def test_stock_url_is_skipped_and_marked_seen(monkeypatch):
+    """存量排除：URL 已在登记表则只 mark_seen，不重复入队。"""
+    monkeypatch.setattr(wc, "_is_summarized_url", lambda _url: True)
+    runner = FakeRunner({0: _titles("已经总结过的旧文章标题")})
+    key = wc._source_key(_entry())
+    state = {"sources": {key: {"seen": ["更早的边界标题"]}}}
+
+    items, health = wc.discover_wechat_client(state, [_entry()], runner=runner)
+
+    assert items == []
+    assert health["stock_skip"] == 1
+    assert health["new"] == 0
+    assert wc._norm_title("已经总结过的旧文章标题") in state["sources"][key]["seen"]
+
+
+def test_add_wechat_entry_appends_and_dedupes_aliases():
+    subs = {"wechat": [{"name": "已有号", "aliases": ["别名"]}]}
+    added, entry = run_mod.add_wechat_entry(subs, "新号", "测试分类")
+    assert added is True
+    assert entry == {"name": "新号", "category": "测试分类"}
+    assert subs["wechat"][-1] == entry
+
+    added2, entry2 = run_mod.add_wechat_entry(subs, "别名", "别的分类")
+    assert added2 is False
+    assert entry2["name"] == "已有号"
+    assert len(subs["wechat"]) == 2
 
 
 def test_validate_article_accepts_url_even_if_verified_false():

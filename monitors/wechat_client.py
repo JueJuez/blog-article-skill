@@ -2,7 +2,9 @@
 
 数据源不是接口，而是 Windows 微信桌面客户端（`wechat-content` 的 client 通道）：
   1. 搜一搜结果页点公众号卡 → 公众号主页；
-  2. 首跑只取主页首屏最近 N 篇，写 baseline/seen，不产 item；
+  2. 首跑默认跨页抓最近 N 篇（N=WECHAT_CLIENT_FIRST_RUN_LIMIT，默认 20）并交给
+     apply_summaries；URL 已在总结登记表的条目不重复入队（存量排除）。
+     baseline_only=True 可恢复“只写首屏 baseline/seen、不产条目”的旧行为；
   3. 增量从顶部逐页扫，遇到 baseline/seen 标题即视为“已到上次边界”；
   4. 对未见标题逐篇 `open --title --copy-url --close` 取 mp 直链，再复用
      `monitors/run.py:apply_summaries` 的 article 管线抓正文/总结/落盘。
@@ -23,7 +25,7 @@ import time
 from monitors.state import get_seen, mark_seen
 from shared import wechat_skills as wx
 
-# 首跑只建基线：最近 N 篇（客户端主页首屏约 20 条）
+# 首跑默认抓最近 N 篇（跨页；--client-baseline-only 时只写首屏 baseline）
 WECHAT_CLIENT_FIRST_RUN_LIMIT = int(os.environ.get("WECHAT_CLIENT_FIRST_RUN_LIMIT", "20"))
 # 单号单次增量最多翻多少页（1 页约 20 条；20 页≈400 条，防 UI 失控）
 WECHAT_CLIENT_MAX_PAGES = int(os.environ.get("WECHAT_CLIENT_MAX_PAGES", "20"))
@@ -225,6 +227,8 @@ def _new_health() -> dict:
         "skipped": [],
         "pages": 0,
         "opened": 0,
+        "first_run": 0,
+        "stock_skip": 0,
         "elapsed": 0.0,
         "timings": {"search": 0.0, "account": 0.0, "batch": 0.0, "pages": 0.0},
         "accounts_detail": [],
@@ -239,6 +243,10 @@ def format_health(health: dict) -> str:
         seg += f" · 扫描 {health['pages']} 页"
     if health.get("baseline"):
         seg += f" · 首跑基线 {'/'.join(health['baseline'])}"
+    if health.get("first_run"):
+        seg += f" · 首跑抓取 {health['first_run']}"
+    if health.get("stock_skip"):
+        seg += f" · 存量跳过 {health['stock_skip']}"
     if health.get("skipped"):
         seg += f" · 跳过 {'/'.join(health['skipped'])}"
     warnings = health.get("warnings") or []
@@ -273,6 +281,17 @@ def _article_item(account: str, title: str, url: str, category: str = "") -> dic
         "category": category,
         "sub_name": account,
     }
+
+
+def _is_summarized_url(url: str) -> bool:
+    """存量排除：URL 已在总结登记表则跳过；查询失败放行（由 apply_summaries 兜底）。"""
+    if not url:
+        return False
+    try:
+        from articles import dedup as _dedup
+        return bool(_dedup.is_summarized(url=url))
+    except Exception:
+        return False
 
 
 def _validate_article(result: dict) -> str:
@@ -345,12 +364,21 @@ def _retry_focus(runner, fn, *, attempts: int | None = None):
 def discover_wechat_client(state: dict, entries: list[dict], *,
                            names: set[str] | None = None,
                            include_baseline: bool = False,
+                           baseline_only: bool = False,
+                           first_run_limit: int | None = None,
                            max_pages: int | None = None,
                            runner: ClientRunner | None = None) -> tuple[list[dict], dict]:
-    """扫订阅号主页，返回 (items, health)；state 只在内存变更，由 run.py --apply 落盘。"""
+    """扫订阅号主页，返回 (items, health)；state 只在内存变更，由 run.py --apply 落盘。
+
+    首跑（无 seen/baseline）默认跨页抓最近 first_run_limit（默认 20）篇并交给
+    apply_summaries；URL 已在总结登记表的条目不重复入队（存量排除）。
+    baseline_only=True 恢复旧行为：只把首屏标题写 baseline/seen，不打开文章。
+    include_baseline 为兼容旧调用保留，不再改变行为。
+    """
     started = time.time()
     health = _new_health()
     pages_cap = max(1, int(max_pages or WECHAT_CLIENT_MAX_PAGES))
+    run_limit = max(1, int(first_run_limit or WECHAT_CLIENT_FIRST_RUN_LIMIT))
     runner = runner or ClientRunner()
 
     wanted = []
@@ -434,11 +462,16 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                 first_payload = _retry_focus(runner, lambda: runner.open_account(account))
                 health["timings"]["account"] += time.time() - t0
                 page_items = _parse_items(first_payload, account)
+                if not page_items and first_run:
+                    # 首跑首屏偶发 OCR 空（页面还在渲染）：补一次开局页，避免漏掉置顶/首篇。
+                    time.sleep(0.5)
+                    first_payload = _retry_focus(runner, lambda: runner.open_account(account))
+                    page_items = _parse_items(first_payload, account)
                 if not page_items and not first_payload.get("ok"):
                     raise WechatClientError("主页未打开或没有识别到文章标题")
 
-                if first_run and not include_baseline:
-                    baseline_titles = [item["norm"] for item in page_items[:WECHAT_CLIENT_FIRST_RUN_LIMIT]]
+                if first_run and baseline_only:
+                    baseline_titles = [item["norm"] for item in page_items[:run_limit]]
                     mark_seen(state, key, baseline_titles, last_check=int(time.time()))
                     _set_baseline(state, key, baseline_titles)
                     health["baseline"].append(account)
@@ -456,23 +489,28 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                 current_page = 0
                 current_items = page_items
                 account_pages = 1
-                page_cap = 1 if (first_run and include_baseline) else pages_cap
+                page_cap = pages_cap
                 consecutive_failures = 0
                 first_article = True
-
-                if include_baseline and first_run:
-                    # 首跑把首屏也总结：只处理第 0 页，处理成功后 seen 自然成为下次边界。
-                    page_cap = 1
+                first_run_attempted = 0
+                first_run_titles: list[str] = []
 
                 while True:
+                    if first_run and first_run_attempted >= run_limit:
+                        break
                     candidates, hit_boundary, pinned_boundary = _pick_candidates(
                         current_items, boundary, processed
                     )
                     if candidates:
+                        if first_run:
+                            remaining = run_limit - first_run_attempted
+                            candidates = candidates[:remaining]
                         batch_fn = getattr(runner, "open_articles", None)
                         if batch_fn:
                             # P1：一页内所有候选一次进程处理，减少抢焦点/进程启动次数。
                             titles = [c["text"] for c in candidates]
+                            if first_run:
+                                first_run_attempted += len(titles)
                             t0 = time.time()
                             payload = _retry_focus(
                                 runner, lambda: batch_fn(titles, current_page)
@@ -512,13 +550,20 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                                         )
                                     continue
                                 url = str(res.get("url") or "").strip()
+                                mark_seen(state, key, [cand["norm"]], last_check=int(time.time()))
+                                if first_run:
+                                    first_run_titles.append(cand["norm"])
+                                health["opened"] += 1
+                                # 存量排除：URL 已在总结登记表则只 mark_seen，不重复入队。
+                                if _is_summarized_url(url):
+                                    health["stock_skip"] += 1
+                                    consecutive_failures = 0
+                                    continue
                                 items.append(_article_item(
                                     account, cand["text"], url, entry.get("category", "")
                                 ))
-                                mark_seen(state, key, [cand["norm"]], last_check=int(time.time()))
                                 consecutive_failures = 0
                                 health["new"] += 1
-                                health["opened"] += 1
 
                             if batch_error and not results:
                                 raise WechatClientError(f"批量取链接失败：{batch_error}")
@@ -539,6 +584,8 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
 
                         # 兼容没有批量能力的 runner（测试/旧实现）：逐篇处理。
                         item = candidates[0]
+                        if first_run:
+                            first_run_attempted += 1
                         if not first_article:
                             time.sleep(WECHAT_CLIENT_ARTICLE_GAP)
                         first_article = False
@@ -564,17 +611,25 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                             continue
 
                         url = str(result.get("url") or "").strip()
-                        items.append(_article_item(account, item["text"], url, entry.get("category", "")))
                         mark_seen(state, key, [item["norm"]], last_check=int(time.time()))
+                        if first_run:
+                            first_run_titles.append(item["norm"])
                         processed.add(item["norm"])
+                        health["opened"] += 1
+                        # 存量排除：URL 已在总结登记表则只 mark_seen，不重复入队。
+                        if _is_summarized_url(url):
+                            health["stock_skip"] += 1
+                            consecutive_failures = 0
+                            current_items = _refresh_page(runner, account, current_page, current_items)
+                            continue
+                        items.append(_article_item(account, item["text"], url, entry.get("category", "")))
                         consecutive_failures = 0
                         health["new"] += 1
-                        health["opened"] += 1
                         current_items = _refresh_page(runner, account, current_page, current_items)
                         continue
 
                     # 当前页没有可处理候选：到边界就停；否则翻下一页。
-                    if hit_boundary or pinned_boundary or first_run and include_baseline:
+                    if hit_boundary or pinned_boundary:
                         break
                     if current_page + 1 >= page_cap:
                         if page_cap >= pages_cap and pages_cap > 1:
@@ -590,6 +645,11 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     if not current_items:
                         break
 
+                if first_run and first_run_titles:
+                    # 首跑把成功/存量跳过的标题写成初始边界；失败标题不写，下次仍可重试。
+                    _set_baseline(state, key, first_run_titles)
+                    health["baseline"].append(account)
+                    health["first_run"] += first_run_attempted
                 close_tab = getattr(runner, "close_profile_tab", None)
                 if close_tab:
                     try:

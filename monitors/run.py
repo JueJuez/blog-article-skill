@@ -551,6 +551,25 @@ def find_subscription(subs: dict, query: str):
     return None
 
 
+def add_wechat_entry(subs: dict, name: str, category: str = "") -> tuple[bool, dict]:
+    """新增公众号监控条目；同名/别名已在 wechat 列表则返回 (False, 现有条目)。
+
+    只做纯内存变更，落盘由调用方 write_subscriptions；别名匹配忽略大小写/首尾空格。
+    """
+    q = (name or "").strip()
+    if not q:
+        raise ValueError("公众号名不能为空")
+    for w in subs.get("wechat", []):
+        names = [str(w.get("name") or "")] + [str(a) for a in (w.get("aliases") or [])]
+        if any(n.strip().lower() == q.lower() for n in names):
+            return False, w
+    entry = {"name": q}
+    if (category or "").strip():
+        entry["category"] = category.strip()
+    subs.setdefault("wechat", []).append(entry)
+    return True, entry
+
+
 def cmd_subscribe(args, subs: dict) -> None:
     """机械新增 B站UP 监控：先查重，已在名单则回『已在监控名单内』且不修改；
     不在则按窗口参数追加到 subscriptions.json 并落盘。
@@ -663,11 +682,12 @@ def discover_all(subs: dict, state: dict, mode: str = "auto",
                  force_all: bool = False, session_holder: dict = None,
                  include_weread: bool = False, client_names=None,
                  client_include_baseline: bool = False,
+                 client_baseline_only: bool = False,
                  client_max_pages: int = None) -> list:
     all_new: list = []
 
     # ---------- 微信公众号客户端源（2026-12-11，人在场前台 UI 自动化） ----------
-    # 只跑公众号：不初始化 B站/scys/weread；首跑只建基线，增量扫到已见边界。
+    # 只跑公众号：不初始化 B站/scys/weread；首跑抓最近 N 篇，增量扫到已见边界。
     if mode == "wechat-client":
         from monitors.wechat_client import discover_wechat_client, format_health
         names = {n.strip() for n in (client_names or []) if str(n).strip()}
@@ -675,6 +695,7 @@ def discover_all(subs: dict, state: dict, mode: str = "auto",
             state, subs.get("wechat", []),
             names=names or None,
             include_baseline=client_include_baseline,
+            baseline_only=client_baseline_only,
             max_pages=client_max_pages,
         )
         print(f"📊 [wechat-client] {format_health(health)}")
@@ -1354,7 +1375,9 @@ def main():
                         help="在 auto/first 模式下额外带上公众号/weread 源（默认 auto 不含 weread，"
                              "因其撞人机验证无法在无人值守时自动过码；需在人在场时单独用 --mode weread 跑）")
     parser.add_argument("--client-include-baseline", action="store_true",
-                        help="客户端模式首跑时把当前主页可见文章也总结（默认只建 20 篇基线）")
+                        help="[兼容] 客户端首跑抓取最近 N 篇；2026-12-11 起为默认，保留开关不改变行为")
+    parser.add_argument("--client-baseline-only", action="store_true",
+                        help="客户端首跑只写首屏 20 篇基线、不打开文章（旧行为）")
     parser.add_argument("--client-max-pages", type=int, default=0,
                         help="客户端模式单号最多扫描页数（默认取 WECHAT_CLIENT_MAX_PAGES，20 页≈400 条）")
     parser.add_argument("--refetch-only", action="store_true",
@@ -1378,7 +1401,12 @@ def main():
                              "否则按窗口参数追加到 subscriptions.json")
     parser.add_argument("--uid", type=str, default="", help="--subscribe 用：B站UP主 uid")
     parser.add_argument("--name", type=str, default="", help="--subscribe 用：UP主名字")
-    parser.add_argument("--category", type=str, default="", help="--subscribe 用：分类标签")
+    parser.add_argument("--category", type=str, default="",
+                        help="--subscribe/--add-wechat 用：分类标签")
+    parser.add_argument("--add-wechat", type=str, default="",
+                        help="新增公众号监控：查重后写入 subscriptions.json 的 wechat 列表，"
+                             "并跑该号首跑（默认跨页抓最近 WECHAT_CLIENT_FIRST_RUN_LIMIT=20 篇，"
+                             "存量 URL 自动跳过）；需 --apply，隐含 --mode wechat-client")
     parser.add_argument("--sub-all", action="store_true",
                         help="--subscribe 用：首跑全量（all_videos:true，抓整门课/全部视频）")
     parser.add_argument("--sub-window", type=float, default=0,
@@ -1401,15 +1429,36 @@ def main():
                         help="重置指定公众号的回溯完成状态（逗号分隔名），便于重新往前翻")
     args = parser.parse_args()
     mode = "first" if args.first_run else args.mode
+    subs = load_subscriptions()
+    state = load_state()
+
+    if args.add_wechat:
+        if not args.apply:
+            print("❌ --add-wechat 需要 --apply（会先写订阅，再跑首跑抓取）。", file=sys.stderr)
+            return
+        mode = "wechat-client"
+        cat = (args.category or "").strip() or "待归类"
+        try:
+            added, entry = add_wechat_entry(subs, args.add_wechat, cat)
+        except ValueError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return
+        if added:
+            write_subscriptions(subs)
+            print(f"➕ 已新增公众号监控：{entry['name']}（分类：{entry.get('category', '')}）")
+        else:
+            if cat and not entry.get("category"):
+                entry["category"] = cat
+                write_subscriptions(subs)
+                print(f"ℹ️ 已补充分类：{entry['name']} → {cat}")
+            print(f"✅ 「{entry.get('name')}」已在公众号监控名单内，直接跑该号。")
+        args.names = entry["name"]
 
     # 并行编排模式：转发到 run_parallel（保留旧串行路径回退）。weread/客户端模式不走并行（需人在场）。
     if args.parallel and mode not in ("weread", "wechat-client"):
         from monitors.run_parallel import run_parallel_main
         run_parallel_main(mode=mode, obsidian=args.obsidian, all_videos=args.all_videos)
         return
-
-    subs = load_subscriptions()
-    state = load_state()
 
     if args.check_subscribed:
         hit = find_subscription(subs, args.check_subscribed)
@@ -1470,6 +1519,7 @@ def main():
                            session_holder=_session_holder, include_weread=include_weread,
                            client_names=client_names,
                            client_include_baseline=args.client_include_baseline,
+                           client_baseline_only=args.client_baseline_only,
                            client_max_pages=args.client_max_pages or None)
 
     if not all_new:

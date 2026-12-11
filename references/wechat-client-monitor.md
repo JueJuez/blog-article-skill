@@ -110,8 +110,10 @@ python ~/.zcode/skills/wechat-content/scripts/wechat_content.py open --close-win
 
 每个号独立 source key：`wxclient:<share_url 或 mp_id 或 name>`。
 
-- **首跑**（`seen`/`baseline` 都为空）：`search` → `open --account` 取首屏，
-  前 `WECHAT_CLIENT_FIRST_RUN_LIMIT=20` 条规范化标题写入 `seen` + `baseline`，不打开文章。
+- **首跑**（`seen`/`baseline` 都为空）：`search` → `open --account` 取主页，默认跨页抓最近
+  `WECHAT_CLIENT_FIRST_RUN_LIMIT=20` 篇：逐篇取 mp 直链、交 `apply_summaries`；URL 已在总结
+  登记表的只 mark_seen、不重复入队（存量排除）。`--client-baseline-only` 恢复旧行为：只把首屏
+  标题写入 `seen`+`baseline`，不打开文章。
 - **增量**：
   1. `search` 打开/复用搜一搜结果页，`open --account` 进主页；
   2. 当前页（第 0 页）找未见标题；遇到 `baseline`/`seen` 标题即为“上次边界”，
@@ -210,20 +212,31 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 
 ## 8. 新增一个公众号（复用本流程）
 
-流程与账号名解耦，新号只需登记 + 首跑建基线：
+标准入口（一条命令）：
+
+```bash
+python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply
+```
+
+它会先查重并写入 `subscriptions.json` 的 `wechat` 列表（同名/别名已在名单则直接跑该号），
+然后按 `--mode wechat-client` 跑首跑。分步说明：
 
 1. **确认显示名**：在微信搜一搜按“账号”tab 找到目标公众号，取**账号卡上的显示名**（含空格/符号也算）。
    同名视频号/个人号排第一时不要直接接入——`open --account` 会按首卡/描述行点击，可能进错页面（有界报错，不会落错数据）。
-2. **登记**：`monitors/subscriptions.json` 的 `wechat` 列表加
-   `{"name": "<显示名>", "category": "<主题>"}`。`share_url` 可省（省略时 source key 为
-   `wxclient:<name>`，稳定；有历史文章链接可填）。不要手改 `monitors/state.json`，也不要写进 B 站订阅。
-3. **首跑建基线**：`python monitors/run.py --mode wechat-client --apply --names "<显示名>"`。
-   首屏识别 N 篇写入 `baseline`/`seen`，**不产笔记**；想把首屏也总结就加
-   `--client-include-baseline`（一次性）。
-4. **日常**：直接跑全量 `python monitors/run.py --mode wechat-client --apply`。每号约 10s
-   （搜索 3.7s + 打开主页 4.2s + 关标签 1.3s，号间停顿另计），新号首跑与老号同价。
-5. **验收**：日志出现 `[wechat-client] <号>: Ns · 新文 M`；`state.json` 出现该号的
-   `wxclient:` 条目；异常时看 `📊` 健康度与 `%LOCALAPPDATA%\wechat-content\logs\` 证据图。
+2. **登记 + 首跑**：上面的 `--add-wechat` 命令会写订阅并跑首跑；首跑默认**跨页抓最近 20 篇**
+   （`WECHAT_CLIENT_FIRST_RUN_LIMIT`），逐篇取 mp 直链交 `apply_summaries`；URL 已在总结登记表的
+   只 mark_seen、不重复入队（存量排除）。只想建基线不抓文章时加 `--client-baseline-only`。
+   首跑成功后 `state.json` 会写该号 `wxclient:` 条目（seen/baseline），之后默认只抓新增。
+3. **日常**：直接跑全量 `python monitors/run.py --mode wechat-client --apply`。每号约 10s
+   （搜索 3.7s + 打开主页 4.2s + 关标签 1.3s，号间停顿另计）；首跑的 20 篇另计（逐篇取链接）。
+4. **验收**：日志出现 `[wechat-client] <号>: Ns · 新文 M`、`首跑抓取 20`、`存量跳过 N` 等；
+   异常时看 `📊` 健康度与 `%LOCALAPPDATA%\wechat-content\logs\` 证据图。
 
-注意：显示名必须与搜一搜账号卡一致（`aliases` 不参与客户端搜索）；首跑基线只取首屏，
-大图置顶块可能只识别到 1 篇，属预期。新增号后先单号跑一次，确认能进主页再并入全量。
+注意：显示名必须与搜一搜账号卡一致（`aliases` 不参与客户端搜索）；首屏只识别到 1–4 篇是布局
+导致的，首跑 20 会跨页补齐；新增号后先单号跑一次，确认能进主页再并入全量。
+
+**验证状态（2026-12-11）**：标准入口/首跑 20/跨页/存量跳过/`--client-baseline-only` 已实现，
+单测 33 passed。真实预演暴露并修复了批量取链接的 `$home` 参数冲突（PowerShell 只读自动变量）、
+标题全角/半角标点匹配、复制菜单失败后的 Esc 清理、陈旧 AppEx 选窗（UIA 标题认搜一搜）。
+最后一次 agent 前台预演仍卡在“搜一搜结果页校验”（连续自动化后微信前台状态异常）；首次真实接入
+请人工保持干净前台跑一次 `--add-wechat "<显示名>" --category "<分类>" --apply` 验收，再并入日常全量。
