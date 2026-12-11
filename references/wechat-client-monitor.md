@@ -49,11 +49,12 @@
   `Ensure-Foreground` + `Tab` 收起下拉；第二下点击前先确认页面仍停在搜一搜，避免点到主页文章。
 - **2026-12-11 快路径（--no-text）**：搜索/ensure-search 可用 UIA 顶层 `Document` 的
   `Name`（结果页「查询词 - 账号 - 搜一搜」）校验页面，跳过 `Ctrl+A/C` 读全文；监控默认走该路径。
-  每号处理完自动 `open --close-tab` 关闭公众号主页标签（当前是搜一搜页则不动），
-  只留搜一搜结果页给下一个号复用，避免标签越积越多拖慢复用/恢复。
+  每号结束（成功/失败）在 `finally` 调 `open --restore-search`，最多关 3 个非搜一搜标签
+  （文章/主页），只留搜一搜页给下一个号复用；`open --close-tab` 仍可手动关单个主页标签。
 - **实测（2026-12-11 10:52–10:56）**：全量 2 号 **27.5–27.7s**（冷启动关掉搜一搜窗口后同样 27.6s），
-  单号约 10s；中金点睛首跑基线 4 篇、哥飞首跑基线 1 篇（首屏大图置顶块只识别到 1 篇），
-  两号增量均 0 新文。哥飞基线已写入 `wxclient:` 条目。
+  单号约 10s；该数据是 `close-tab` 版本实测，现每号收尾改为 `restore-search`（多一次 UIA/关闭判断，
+  预计 +0.3–1.5s/号，待下次全量复测）。中金点睛首跑基线 4 篇、哥飞首跑基线 1 篇
+  （首屏大图置顶块只识别到 1 篇），两号增量均 0 新文。哥飞基线已写入 `wxclient:` 条目。
 
 新会话验收建议：
 
@@ -151,8 +152,7 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 
 6. **UIA 快路径（2026-12-11）**：`search --no-text` / `ensure-search --no-text` 用顶层
    `Document` 的 `Name` 校验页面（结果页「查询词 - 账号 - 搜一搜」），跳过 `Ctrl+A/C`
-   读全文；监控默认走该路径。每号处理完执行 `open --close-tab` 关闭公众号主页标签
-   （当前是搜一搜页则不动），只留搜一搜结果页给下一个号复用。单号搜索约 3–4s。
+   读全文；监控默认走该路径。每号收尾见第 7 条（restore-search）。单号搜索约 3–4s。
 
 7. **失败恢复 / 主窗口保护（2026-12-11）**：每号结束在 `finally` 调 `open --restore-search`——
    从活动标签开始最多关 3 个非“搜一搜”标签（文章/主页），遇到搜一搜即停；`Close-CurrentArticle`
@@ -235,7 +235,7 @@ python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply
    只 mark_seen、不重复入队（存量排除）。只想建基线不抓文章时加 `--client-baseline-only`。
    首跑成功后 `state.json` 会写该号 `wxclient:` 条目（seen/baseline），之后默认只抓新增。
 3. **日常**：直接跑全量 `python monitors/run.py --mode wechat-client --apply`。每号约 10s
-   （搜索 3.7s + 打开主页 4.2s + 关标签 1.3s，号间停顿另计）；首跑的 20 篇另计（逐篇取链接）。
+   （搜索 3.7s + 打开主页 4.2s + `restore-search` 收尾，号间停顿另计）；首跑的 20 篇另计（逐篇取链接）。
 4. **验收**：日志出现 `[wechat-client] <号>: Ns · 新文 M`、`首跑抓取 20`、`存量跳过 N` 等；
    异常时看 `📊` 健康度与 `%LOCALAPPDATA%\wechat-content\logs\` 证据图。
 
