@@ -204,6 +204,13 @@ class ClientRunner:
             min_title_len=WECHAT_CLIENT_MIN_TITLE_LEN,
         )
 
+    def scroll_next(self, steps: int = 4) -> dict:
+        """原地向下滚一屏（不回顶部）：逐屏采集，避免来回上移下移。"""
+        return wx.client_scroll_next(
+            steps=steps, max_items=WECHAT_CLIENT_PAGE_ITEMS,
+            min_title_len=WECHAT_CLIENT_MIN_TITLE_LEN,
+        )
+
     def open_article(self, title: str) -> dict:
         return wx.client_open_article(title)
 
@@ -648,7 +655,13 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     current_page += 1
                     account_pages += 1
                     t0 = time.time()
-                    current_items = _parse_items(runner.page(current_page), account, health)
+                    next_fn = getattr(runner, "scroll_next", None)
+                    if next_fn:
+                        # 原地向下滚一屏，不回顶部（2026-12-11 用户口径）：
+                        # 避免来回上移下移，也减少发帖位移导致的深页错位。
+                        current_items = _parse_items(next_fn(), account, health)
+                    else:
+                        current_items = _parse_items(runner.page(current_page), account, health)
                     health["timings"]["pages"] += time.time() - t0
                     if not current_items:
                         break
@@ -699,9 +712,16 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
 
 def _refresh_page(runner: ClientRunner, account: str, page: int,
                   fallback: list[dict]) -> list[dict]:
-    """关闭文章后把主页重新定位到当前页；失败时重开一次公众号主页。"""
+    """关闭文章后重读当前可见列表。
+
+    具备 scroll_next 的 runner（生产实现）走逐屏增量：只读当前视口、不回顶部；
+    旧/测试 runner 没有 scroll_next 时保留按页号重定位的兼容语义。
+    """
     try:
-        refreshed = _parse_items(runner.page(page), account)
+        if getattr(runner, "scroll_next", None):
+            refreshed = _parse_items(runner.page(0), account)
+        else:
+            refreshed = _parse_items(runner.page(page), account)
         if refreshed:
             return refreshed
     except Exception:
