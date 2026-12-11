@@ -216,6 +216,10 @@ class ClientRunner:
         """关闭当前公众号主页标签，留下搜一搜结果页给下一个号复用。"""
         return wx.client_close_tab()
 
+    def restore_search_tab(self) -> dict:
+        """失败/成功后恢复到搜一搜标签，避免遗留文章/主页标签阻断下一次搜索。"""
+        return wx.client_restore_search()
+
 
 def _new_health() -> dict:
     return {
@@ -476,12 +480,6 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     _set_baseline(state, key, baseline_titles)
                     health["baseline"].append(account)
                     health["ok"] += 1
-                    close_tab = getattr(runner, "close_profile_tab", None)
-                    if close_tab:
-                        try:
-                            close_tab()
-                        except Exception as exc:
-                            health["warnings"].append((account, "close_tab", str(exc)[:120]))
                     continue
 
                 boundary = seen | baseline
@@ -650,12 +648,6 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                     _set_baseline(state, key, first_run_titles)
                     health["baseline"].append(account)
                     health["first_run"] += first_run_attempted
-                close_tab = getattr(runner, "close_profile_tab", None)
-                if close_tab:
-                    try:
-                        close_tab()
-                    except Exception as exc:
-                        health["warnings"].append((account, "close_tab", str(exc)[:120]))
                 health["pages"] += account_pages
                 health["ok"] += 1
                 _touch(state, key)
@@ -665,6 +657,14 @@ def discover_wechat_client(state: dict, entries: list[dict], *,
                 health["errors"].append((account, type(exc).__name__, str(exc)[:200]))
                 health["skipped"].append(account)
             finally:
+                # 无论成败都恢复到搜一搜标签：失败时可能遗留文章/主页标签，
+                # 会让下一次搜索只看到“非搜一搜”活动标签而误判。
+                restore = getattr(runner, "restore_search_tab", None)
+                if restore:
+                    try:
+                        restore()
+                    except Exception as exc:
+                        health["warnings"].append((account, "restore_search", str(exc)[:120]))
                 acct_elapsed = round(time.time() - account_started, 1)
                 acct_new = health["new"] - new_before
                 health["accounts_detail"].append(

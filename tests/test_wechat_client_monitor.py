@@ -274,6 +274,29 @@ def test_add_wechat_entry_appends_and_dedupes_aliases():
     assert len(subs["wechat"]) == 2
 
 
+def test_restore_search_tab_called_after_failure():
+    """单号失败也要恢复搜一搜标签，避免遗留文章标签阻断下一号搜索。"""
+    class RestoreRunner(FakeRunner):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.restored = 0
+
+        def open_account(self, name):
+            raise RuntimeError("主页打不开")
+
+        def restore_search_tab(self):
+            self.restored += 1
+            return {"ok": True}
+
+    runner = RestoreRunner({0: _titles("不该处理的标题")})
+    state = {"sources": {}}
+    items, health = wc.discover_wechat_client(state, [_entry()], runner=runner)
+
+    assert items == []
+    assert health["skipped"] == ["测试号"]
+    assert runner.restored == 1
+
+
 def test_validate_article_accepts_url_even_if_verified_false():
     # 2026-12-11 实测：OCR 标题带空格/错字时 verified=false，但 URL/关闭/回主页都正常。
     result = {"url": "https://mp.weixin.qq.com/s/real", "verified": False,

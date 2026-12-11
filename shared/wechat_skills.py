@@ -430,6 +430,11 @@ def client_close_tab(*, timeout: int = 60) -> dict:
     return _client_call(["open", "--close-tab"], "关闭公众号主页标签", timeout=timeout)
 
 
+def client_restore_search(*, timeout: int = 60) -> dict:
+    """把 AppEx 恢复到搜一搜标签：最多关 3 个非搜一搜标签（文章/公众号主页）。"""
+    return _client_call(["open", "--restore-search"], "恢复搜一搜标签", timeout=timeout)
+
+
 def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 8,
                         topmost: bool = False, ctrl_click: bool = False,
                         timeout: int = 180) -> dict:
