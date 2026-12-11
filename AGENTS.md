@@ -15,7 +15,7 @@
 |---|---|
 | 总结文章链接、原文、视频或字幕 | PIPELINES §2；文章 `articles/run.py`，视频 `videos/run.py` |
 | 跑一次 / 跑监控 | PIPELINES §4；默认 B站 + scys，公众号单独 `--mode wechat-client`（优先，微信前台）或 `--mode weread`（备用）。跑完若要验证接地：按 §3.9 跑 `audit_note_grounding.py --recent-hours 6` + 消费异步复审队列 |
-| 公众号每日增量（微信客户端） | `python monitors/run.py --mode wechat-client --apply`；首跑只建 20 篇基线，`--client-include-baseline` 连首屏一起总结，`--names <号>` 单号调试；单步链路已实机通过，全自动入口待新会话验收；运行前把 ZCode/其他前台窗口最小化；见 [wechat-client-monitor](references/wechat-client-monitor.md) |
+| 公众号每日增量（微信客户端） | `python monitors/run.py --mode wechat-client --apply`；首跑建首屏基线（实际识别条数，通常 <20），`--client-include-baseline` 连首屏一起总结，`--names <号>` 单号调试；P0/P1 已实现，单步链路与单号首跑基线已实机通过（16.5s），批量取链接与全自动入口待干净前台验收；运行前把 ZCode/Chrome 等前台窗口最小化，运行期间不要用鼠标键盘；见 [wechat-client-monitor](references/wechat-client-monitor.md) |
 | 关注 / 订阅账号 | [监控说明](monitors/README.md)；B站走 `--subscribe` 查重，不手改名单 |
 | 新增公众号 / 解析 bookId | `scripts/wechat_skill.py resolve --name "<公众号>"`（底层跨项目技能 `selfmedia-backend`：`searchbiz` → fakeid → `MP_WXS_`，结果缓存 `monitors/.mp_bookid_cache.json`）；不再手工抄 id；见 [mp-backend-cdp](references/mp-backend-cdp.md) |
 | 微信搜一搜 / 同业文章调研 | `scripts/wechat_skill.py search` → `fetch`（底层跨项目技能 `wechat-content` 的 web 通道）；按 `brief-template` 拆解；见 [weixin-search-broker](references/weixin-search-broker.md) |
@@ -34,7 +34,7 @@
 
 - 默认只写本地 Obsidian；飞书仅明确启用双写或镜像时使用。配置与兜底见 RULES §3.0，不手动写 `notes/` 充当成品。
 - 复用入口，抓取、路由、门禁、登记由代码负责。不要手搓平台私有接口、临时抓取脚本或直接调生产落盘函数绕过门禁。
-- 微信内容能力走跨项目技能：搜一搜/正文/留言/链接 → `wechat-content`（web 可无人值守，client 需 Windows 前台微信）；公众号后台/bookId/历史列表 → `selfmedia-backend`。本项目统一从 `scripts/wechat_skill.py` 消费其 CLI/JSON，不重复实现登录与接口；client 交互能力按技能命令直接使用。公众号每日增量优先 `--mode wechat-client`（前台人工触发、不进入 auto/parallel；运行前最小化 ZCode 等前台窗口），weread 仅备用。
+- 微信内容能力走跨项目技能：搜一搜/正文/留言/链接 → `wechat-content`（web 可无人值守，client 需 Windows 前台微信）；公众号后台/bookId/历史列表 → `selfmedia-backend`。本项目统一从 `scripts/wechat_skill.py` 消费其 CLI/JSON，不重复实现登录与接口；client 交互能力按技能命令直接使用。公众号每日增量优先 `--mode wechat-client`（前台人工触发、不进入 auto/parallel；运行前最小化 ZCode/Chrome 等前台窗口，运行期间不要用鼠标键盘），weread 仅备用。
 - `FORCE_AGENT_MODE=1` 下消费入口返回的 prompt 与原文；批量总结派子 Agent，主会话负责编排与核验。
 - 监控结束在本次会话闭环 monitors / scys 队列：`filter_pending.py` 刷新 prompt 并清已总结条目 → 子 Agent 按条目 prompt 写稿 → `save_pending.py` 落盘 → 编排方统一再清队列。字段与命令见 PIPELINES §4。
 - 当前默认采用「提炼 → 写作 → 既有机械/内容门禁 → 原入口落盘」，不再逐篇派模型核对、自动补稿或修补后复审。`NOTE_DISTILL_DISPATCH` 默认开启，显式 `0` 可关闭；适用范围 = 长度成本边界（≥10000 字）+ **内容类型**（`shared/source_types.py`：教程与系列课（缠论/交易体系/波浪理论等）走两阶段，观点/研报/宏观/行情复盘/公司基本面分析/框架方法论走单轮，未识别走两阶段），切块不变；旧的两道数字闸（密度 0.08、不同数字串 130）已于 2026-10-29 删除。执行以 PIPELINES 为准；决定与边界见[四步主流程决策](docs/decisions/DECISION-20261029-distill-write-default.md)与[门禁审计决策](docs/decisions/DECISION-20261029-gate-audit.md)，完整开发计划已归档。

@@ -6,10 +6,16 @@
 > 这是**人在场、前台**模式：运行期间微信窗口被自动点击，不能同时使用鼠标键盘；不进入
 > `--mode auto` / `--parallel` / 自动调度。
 >
-> **状态（2026-12-11）**：客户端单步链路已实机验证（搜一搜 → 公众号主页 → 列表/翻页 →
-> 打开文章复制 mp 链接 → 关闭回主页）；`run.py --mode wechat-client --apply` 的**全自动
-> 端到端尚未完成一次完整验收**。最后一次自动跑在 `search` 阶段被遗留 AppEx 窗口抢焦点失败，
-> 已补“开跑前清理旧 AppEx + 搜索/主窗口前台优先”，待新会话验证。
+> **状态（2026-12-11 P0/P1 已实现）**：客户端单步链路已实机验证（搜一搜 → 公众号主页 → 列表/翻页 →
+> 打开文章复制 mp 链接 → 关闭回主页）。2026-12-10 晚 7 次搜一搜尝试仅 1 次成功，6 次死在
+> 窗口/焦点；本轮已加：常驻搜一搜窗口（`ensure-search` + 后退恢复）、运行期置顶（`--topmost`）、
+> 焦点看门狗 + 有界重试、preflight、单进程批量取链接（`open --batch`）、条件轮询等待、
+> 跳过读全文（`--skip-text`）、快速滚轮、计时与失败证据留存。
+>
+> **实机进度**：单号首跑基线 **16.5s**（账号 11.3s：搜索 11s + 主页 3s）；首屏只识别到 **4 篇**，
+> 基线按实际识别条数写入（不强行凑 20）。批量取链接与“搜索页后退恢复”尚未在干净前台验证。
+> 2026-12-11 09:29 的一次 `search` 失败证据显示 **Chrome（B 站）在最前台**，脚本按设计停手，
+> 不是失焦 bug。**`run.py --mode wechat-client --apply` 的全自动端到端仍需一次干净前台验收**。
 
 ## 0. 2026-12-11 实测记录与验收状态
 
@@ -71,6 +77,9 @@ python monitors/run.py --mode wechat-client --apply --names 中金点睛
 python monitors/run.py --mode wechat-client
 ```
 
+> **注意**：客户端模式的“预览”仍会真实操作微信窗口（搜索、点账号卡、翻页），只是不写 state；
+> 运行期间同样不能使用鼠标键盘。
+
 单号人工 spike（不进监控）：
 
 ```bash
@@ -112,13 +121,28 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 正文由既有 `articles/fetch.py` 抓（直连 + 撞墙批量 CDP），入 `pending_summaries`；
 落盘仍走 `filter_pending.py` → 子 Agent → `save_pending.py`，不新建落盘路径。
 
+## 3.1 稳定性与吞吐（2026-12-11 P0/P1）
+
+单号执行顺序：
+
+1. **preflight**：`client_check` 校验微信主窗口可见、未最小化、面积 ≥ 450×400；失败直接跳过所有号并给原因。
+2. **ensure-search**：枚举所有 AppEx 窗口找搜索结果页（`existing_search`）；同窗口被公众号主页替换时先 `Ctrl+1`、再浏览器后退 `Alt+Left`（`existing_tab` / `back_search`）恢复；都失败才清理遗留 AppEx，再走主窗口搜索框。常驻窗口是后续每个号复用的基础。`WECHAT_CLIENT_CTRL_CLICK=1` 是实验项（默认关）。
+3. 每号：`search` → `open --account` → 当前页候选 **一次性批量** `open --batch`（单进程逐篇：点标题 → 轮询文章就绪 → 复制链接 → 关闭回主页 → 用同一次主页 OCR 找下一篇）。
+4. 批量结果里的 `items` 直接作为刷新后的主页列表；为空才回退 `_refresh_page`。
+5. 结束 `untop` 清除置顶（批量进程被强杀时的兜底）。
+
+固定等待改条件轮询（文章就绪/菜单出现/关闭回主页）；监控路径 `--skip-text` 不读全文；滚轮间隔 250→60ms。健康度输出新增 `耗时 搜索/主页/取链接`，失败截图与错误文本落在 `%LOCALAPPDATA%\wechat-content\logs\`。
+
+**不再每号关闭 AppEx**：公众号主页和搜一搜常驻同一窗口，关闭会把下一号要复用的搜索页一起关掉。
+
 ## 4. 失败与恢复
 
 | 现象 | 处理 |
 |---|---|
 | `client_available=false`（`weixin=0 appex=0`） | 本轮所有号跳过，不做任何点击；先打开/登录微信重跑 |
-| `search` 找不到主窗口 | 同上；不要自动重试点击 |
-| `search` 报“微信窗口已失去焦点” | 多半是遗留 AppEx/其他前台窗口抢焦点：先 `open --close-window` 清旧窗口，只留一个微信主窗口，并把 ZCode/编辑器最小化后重跑；连续失败停手上报 |
+| preflight 报“主窗口已最小化/太小” | 恢复微信主窗口、关掉登录/账号浮层后重跑；不会盲点 |
+| `search` 找不到主窗口 | 不自动重试点击；看 `%LOCALAPPDATA%\wechat-content\logs\` 的截图，确认微信主窗口 |
+| `search` 报“微信窗口已失去焦点” | 已自动重试 2 次（重试前 `ensure-search` + 置顶）；仍失败看证据截图，确认没有其他应用正在前台使用（Chrome/编辑器/视频）——**人在用电脑时不要跑客户端模式** |
 | `open --account` 停在搜一搜结果页 | 点到了顶部搜索建议而非账号卡；脚本已改为选“下方 120px 内有原创内容”的行。若仍复发，停手上报，不要连续点 |
 | 首屏只返回 1 篇 | 大图推荐卡占满首屏，属正常；用 `--scroll-page 1` 继续看下一页 |
 | `open --account` 找不到账号卡 | 该号记 `no_titles` 跳过；确认账号名与当前搜一搜结果页 |
@@ -137,8 +161,11 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 | `WECHAT_CLIENT_PAGE_ITEMS` | 20 | 每次 `--list/--scroll-page` 返回候选上限 |
 | `WECHAT_CLIENT_MIN_TITLE_LEN` | 8 | 主页候选最短标题长度；短标题会被过滤 |
 | `WECHAT_CLIENT_ACCOUNT_GAP` | 3 | 号间停顿秒数 |
-| `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 篇间停顿秒数 |
+| `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 逐篇兼容路径的篇间停顿（批量路径内部默认 800ms） |
 | `WECHAT_CLIENT_MAX_ARTICLE_FAILS` | 2 | 连续失败多少篇中止该号 |
+| `WECHAT_CLIENT_FOCUS_RETRIES` | 2 | 失焦/遮挡类失败的有界重试次数（重试前 ensure-search） |
+| `WECHAT_CLIENT_TOPMOST` | 1 | 运行期把微信窗口置顶；显式 `0` 关闭 |
+| `WECHAT_CLIENT_CTRL_CLICK` | 0 | 实验：点账号卡时按 Ctrl，尝试新标签/新窗口；默认关（主页更像同窗口导航，靠后退恢复搜索页） |
 
 ## 6. 与 weread 源的关系
 

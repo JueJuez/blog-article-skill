@@ -286,6 +286,9 @@ OPENAI_API_KEY=sk-xxxx
 | `WECHAT_CLIENT_ACCOUNT_GAP` | 3 | 客户端源号间停顿秒数 |
 | `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 客户端源篇间停顿秒数 |
 | `WECHAT_CLIENT_MAX_ARTICLE_FAILS` | 2 | 连续多少篇取链接失败即中止该号（窗口/OCR 可能已异常） |
+| `WECHAT_CLIENT_TOPMOST` | 1 | 运行期把微信窗口置顶（脚本结束恢复）；显式 `0` 关闭 |
+| `WECHAT_CLIENT_FOCUS_RETRIES` | 2 | 失焦/遮挡类失败的有界重试次数（重试前 ensure-search） |
+| `WECHAT_CLIENT_CTRL_CLICK` | 0 | 实验：点账号卡时按 Ctrl，尝试新标签/新窗口；默认关 |
 | `BILI_PAGE_SIZE` | 50 | 单页拉取条数（覆盖整个时间窗口） |
 | `BILI_SHORT_DYNAMIC_MAX` | 80 | 短动态轻量化阈值（字）：净化后正文 ≤ 此值走「速览」，不走重总结模板 |
 | `FIRST_RUN_LIMIT` | 50 | 首跑每类型安全上限（实际受 `BILI_SAFETY_CAP`=50 夹取，防极端 UP 刷爆） |

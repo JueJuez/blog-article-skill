@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
@@ -357,28 +358,75 @@ def client_available() -> tuple[bool, str]:
     return False, f"微信窗口不可用（{windows.get('raw') or windows.get('error') or '未检测到'}）"
 
 
-def client_search_account(name: str, *, rounds: int = 1, timeout: int = 240) -> dict:
+def client_preflight(info: dict | None = None) -> dict:
+    """开跑前检查微信窗口是否可操作；返回 {ok, reason, windows}。
+
+    `check` 只枚举窗口；这里补“最小化/尺寸过小/只剩登录浮层”的判断，
+    避免带着遮挡/最小化窗口进入点击流程。传入已取到的 check 结果可省一次子进程。
+    """
+    info = info if isinstance(info, dict) else client_check()
+    windows = (info.get("client") or {}).get("windows") or {}
+    weixin = [w for w in (windows.get("weixin") or []) if isinstance(w, dict)]
+    appex = [w for w in (windows.get("appex") or []) if isinstance(w, dict)]
+    # 主窗口标题固定是「微信」；登录/账号浮层标题不同或尺寸更小。
+    mains = [w for w in weixin if str(w.get("title") or "").strip() == "微信"]
+    if mains:
+        main = max(mains, key=lambda w: int(w.get("area") or 0))
+        if main.get("minimized"):
+            return {"ok": False,
+                    "reason": "微信主窗口已最小化；请恢复主窗口（不是只开登录/账号浮层）后再跑",
+                    "windows": windows}
+    else:
+        candidates = [w for w in weixin if not w.get("minimized")]
+        if not candidates and appex:
+            candidates = [w for w in appex if not w.get("minimized")]
+        if not candidates:
+            if weixin:
+                return {"ok": False, "reason": "微信主窗口已最小化；请恢复主窗口后再跑", "windows": windows}
+            return {"ok": False, "reason": "未找到微信主窗口（Weixin.exe）", "windows": windows}
+        main = max(candidates, key=lambda w: int(w.get("area") or 0))
+    area = int(main.get("area") or 0)
+    if area < 450 * 400:
+        return {"ok": False,
+                "reason": f"微信窗口太小（{area}px²），可能只剩登录/账号浮层；请展开主窗口",
+                "windows": windows}
+    return {"ok": True, "reason": "", "windows": windows, "main": main}
+
+
+def client_ensure_search(*, topmost: bool = True, timeout: int = 180) -> dict:
+    """确保有一个可复用的搜一搜窗口；优先复用 existing_search。"""
+    args = ["ensure-search", "--json"]
+    if topmost:
+        args.append("--topmost")
+    return _client_call(args, "确保搜一搜窗口", timeout=timeout)
+
+
+def client_search_account(name: str, *, rounds: int = 1, topmost: bool = False,
+                          timeout: int = 240) -> dict:
     """打开/复用搜一搜结果页，查询公众号名；返回技能 JSON（客户端结果/articles 可能为 0）。"""
     if not (name or "").strip():
         raise ValueError("公众号名称不能为空")
-    return _client_call(
-        ["search", "--query", name.strip(), "--via", "client",
-         "--rounds", str(max(1, int(rounds))), "--json"],
-        f"微信搜一搜（{name}）", timeout=timeout,
-    )
+    args = ["search", "--query", name.strip(), "--via", "client",
+            "--rounds", str(max(1, int(rounds))), "--json"]
+    if topmost:
+        args.append("--topmost")
+    return _client_call(args, f"微信搜一搜（{name}）", timeout=timeout)
 
 
 def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 8,
+                        topmost: bool = False, ctrl_click: bool = False,
                         timeout: int = 180) -> dict:
     """在搜一搜结果页点击公众号卡，返回主页可见文章候选（无 URL）。"""
     if not (name or "").strip():
         raise ValueError("公众号名称不能为空")
-    return _client_call(
-        ["open", "--account", name.strip(),
-         "--max-items", str(max(1, int(max_items))),
-         "--min-title-len", str(max(1, int(min_title_len)))],
-        f"打开公众号主页（{name}）", timeout=timeout,
-    )
+    args = ["open", "--account", name.strip(),
+            "--max-items", str(max(1, int(max_items))),
+            "--min-title-len", str(max(1, int(min_title_len)))]
+    if topmost:
+        args.append("--topmost")
+    if ctrl_click:
+        args.append("--ctrl-click")
+    return _client_call(args, f"打开公众号主页（{name}）", timeout=timeout)
 
 
 def client_list_home(*, max_items: int = 20, min_title_len: int = 8,
@@ -416,3 +464,72 @@ def client_open_article(title: str, *, timeout: int = 240) -> dict:
 def client_close_window(timeout: int = 60) -> dict:
     """关闭当前公众号主页 AppEx 窗口（清理残留窗口）。"""
     return _client_call(["open", "--close-window"], "关闭公众号主页窗口", timeout=timeout)
+
+
+def client_open_articles(titles: list[str], *, page: int = 0, topmost: bool = True,
+                         skip_text: bool = True, timeout: int = 900) -> dict:
+    """单进程批量取链接：返回 {results:[{title,url,closed,homepage,error}], items, fatal}。
+
+    崩溃兜底：技能进程被强杀时 stdout 可能为空，批量脚本每篇都会写 `--batch-out`；
+    这里优先读回那份部分结果，避免整批丢失。
+    """
+    cleaned = [str(t).strip() for t in titles or [] if str(t).strip()]
+    if not cleaned:
+        return {"ok": True, "results": [], "items": [], "fatal": ""}
+    root = wechat_content_dir()
+    tmpdir = Path(tempfile.mkdtemp(prefix="wxclient-batch-"))
+    batch_path = tmpdir / "titles.json"
+    out_path = tmpdir / "results.json"
+    batch_path.write_text(json.dumps(cleaned, ensure_ascii=False), encoding="utf-8")
+    cmd = [python_exe(), str(root / "scripts" / "wechat_content.py"),
+           "open", "--batch", str(batch_path), "--batch-out", str(out_path),
+           "--batch-page", str(max(0, int(page)))]
+    if topmost:
+        cmd.append("--topmost")
+    if skip_text:
+        cmd.append("--skip-text")
+    try:
+        try:
+            proc = _run(cmd, cwd=root, timeout=timeout)
+            payload = None
+            text = (proc.stdout or "").strip().lstrip("\ufeff")
+            if text:
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    payload = None
+            returncode = proc.returncode
+            stderr = proc.stderr
+        except WechatSkillError as exc:
+            # 超时/进程异常：批量脚本仍可能已写出前几篇的部分结果。
+            payload = None
+            returncode = -1
+            stderr = str(exc)
+        if payload is None and out_path.is_file():
+            try:
+                payload = json.loads(out_path.read_text(encoding="utf-8"))
+            except Exception:
+                payload = None
+        if isinstance(payload, dict):
+            if returncode != 0:
+                payload.setdefault("_error", _tail(stderr) or f"exit={returncode}")
+            return payload
+        raise WechatSkillError(
+            f"批量取链接无 JSON 输出（exit={returncode}）"
+            + (f"：{_tail(stderr)}" if _tail(stderr) else "")
+        )
+    finally:
+        for path in (batch_path, out_path):
+            try:
+                path.unlink()
+            except Exception:
+                pass
+        try:
+            tmpdir.rmdir()
+        except Exception:
+            pass
+
+
+def client_untop(timeout: int = 60) -> dict:
+    """清除微信窗口置顶（批量进程被强杀后的兜底）。"""
+    return _client_call(["open", "--untop"], "清除微信窗口置顶", timeout=timeout)

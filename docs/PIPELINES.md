@@ -603,10 +603,10 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 新增公众号 bookId：`python scripts/wechat_skill.py resolve --name "<公众号>"`（底层 `selfmedia-backend` 的 `searchbiz` → fakeid → `MP_WXS_<数字>`；结果写 `monitors/.mp_bookid_cache.json`，`resolve_book_ids` 自动读取），不再手工抄；见 `references/mp-backend-cdp.md`。
 
 **微信公众号客户端源（2026-12-11 起，微信桌面客户端）**：`python monitors/run.py --mode wechat-client --apply`，只跑 `subscriptions.json` 的 wechat 名单；不进入 `--mode auto` / `--parallel`，运行时占用 Windows 前台微信窗口，不能同时使用鼠标键盘。
-流程：每号先 `search` 打开搜一搜结果页 → `open --account` 进主页 → 首跑只把首屏最近 `WECHAT_CLIENT_FIRST_RUN_LIMIT=20` 篇写 baseline/seen（不产条目；`--client-include-baseline` 可改为总结首屏）→ 增量从顶部逐页 `--scroll-page`，遇到 baseline/seen 标题即停，只对未见标题逐篇 `open --title --copy-url --close` 取 mp 直链 → 交现有 `apply_summaries` 的 `route=article` 管线。
+流程：preflight（窗口可见/未最小化/尺寸正常）→ `ensure-search` 复用常驻搜一搜窗口（复用失败才清遗留 AppEx 再走主窗口搜索框）→ 每号 `search` → `open --account` 进主页 → 首跑只把首屏最近 `WECHAT_CLIENT_FIRST_RUN_LIMIT=20` 篇写 baseline/seen（不产条目；`--client-include-baseline` 可改为总结首屏）→ 增量从顶部逐页，遇到 baseline/seen 标题即停；当前页所有未见标题**一次进程批量** `open --batch --topmost --skip-text` 取 mp 直链（逐篇点标题→轮询就绪→复制链接→关闭回主页→复用主页 OCR 找下一篇）→ 交现有 `apply_summaries` 的 `route=article` 管线。
 去重键是账号 + `articles.dedup.normalize_title_for_match` 规范化标题；客户端列表没有精确发布时间，item `publish_time=0`，抓正文时尽量用文章页时间回填。安全上限 `WECHAT_CLIENT_MAX_PAGES=20`（约 400 条/号/次），超限告警；只有拿到合法 mp URL 且 `closed/homepage` 为真才 `mark_seen`（`verified/opened` 仅诊断，OCR 标题会假阴性），连续 2 篇失败中止该号。
-实现：`monitors/wechat_client.py`（源状态机）、`shared/wechat_skills.py`（技能薄封装，不实现 UI）；技能机制与边界见 `references/wechat-client-monitor.md`。weread 直连源保留为备用模式，不再默认。
-**验证状态（2026-12-11）**：单步链路已实机通过（搜一搜 → 主页 → 首屏/翻页 → 打开文章复制 mp 链接 → 关闭回主页，实测 URL `https://mp.weixin.qq.com/s/7mCT4Woh5jycsuejzGLHoQ`）；**全自动 `--mode wechat-client --apply` 尚未完成一次完整验收**——最后一次 `search` 被遗留 AppEx 抢焦点失败，已加“开跑前清理旧 AppEx + 搜索/主窗口前台优先”，待新会话验证。运行前须把 ZCode/编辑器等前台窗口最小化，只留微信。
+实现：`monitors/wechat_client.py`（源状态机 + 焦点重试 + 计时）、`shared/wechat_skills.py`（技能薄封装，不实现 UI）；技能机制与边界见 `references/wechat-client-monitor.md`。weread 直连源保留为备用模式，不再默认。
+**验证状态（2026-12-11 P0/P1）**：单步链路已实机通过（搜一搜 → 主页 → 首屏/翻页 → 打开文章复制 mp 链接 → 关闭回主页，实测 URL `https://mp.weixin.qq.com/s/7mCT4Woh5jycsuejzGLHoQ`）。针对 12-10 晚“7 次尝试仅 1 次成功”的焦点问题，已加常驻搜索窗口（含后退恢复）、运行期置顶、preflight、有界重试、单进程批量、条件轮询、跳过读全文、快速滚轮、计时与失败证据留存。**单号首跑基线已实机通过：16.5s（搜索 11s + 主页 3s），首屏识别 4 篇写入基线**；批量取链接与全自动入口仍需一次干净前台验收。运行前把 ZCode/编辑器/Chrome 等前台窗口最小化，只留微信，运行期间不要使用鼠标键盘。
 
 **微信能力统一入口（2026-12-10 起，跨项目技能薄壳）**：`scripts/wechat_skill.py` 只做技能定位、子进程调用、JSON 解析与 bookId 缓存，不实现登录或平台接口。
 - `check`：自检 `wechat-content` / `selfmedia-backend` 安装位置与解释器，不联网。

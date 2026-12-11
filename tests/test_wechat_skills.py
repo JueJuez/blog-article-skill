@@ -196,3 +196,28 @@ def test_client_available_reports_unavailable(monkeypatch):
     ok, reason = wx.client_available()
     assert ok is False
     assert "微信窗口不可用" in reason
+
+
+def test_client_preflight_rejects_minimized_main_window(monkeypatch):
+    monkeypatch.setattr(
+        wx, "client_check",
+        lambda timeout=60: {"client": {"windows": {"weixin": [
+            {"title": "微信", "minimized": True, "area": 590240},
+            {"title": "Orbit", "minimized": False, "area": 310464},
+        ]}}},
+    )
+    info = wx.client_preflight()
+    assert info["ok"] is False
+    assert "最小化" in info["reason"]
+
+
+def test_client_preflight_accepts_visible_main_window(monkeypatch):
+    monkeypatch.setattr(
+        wx, "client_check",
+        lambda timeout=60: {"client": {"windows": {"weixin": [
+            {"title": "微信", "minimized": False, "area": 590240},
+        ]}}},
+    )
+    info = wx.client_preflight()
+    assert info["ok"] is True
+    assert info["main"]["title"] == "微信"

@@ -103,7 +103,8 @@ def test_first_run_baselines_without_opening_articles():
     baseline = state["sources"][key]["baseline"]
     assert len(seen) == 20
     assert len(baseline) == 20
-    assert runner.closed_windows == 1
+    # 2026-12-11：不再每号关闭 AppEx（会把常驻搜一搜窗口一起关掉）。
+    assert runner.closed_windows == 0
 
 
 def test_incremental_processes_only_titles_before_boundary():
@@ -180,7 +181,7 @@ def test_close_failure_aborts_account():
 
     assert items == []
     assert health["skipped"] == ["测试号"]
-    assert runner.closed_windows == 1
+    assert runner.closed_windows == 0
 
 
 def test_client_unavailable_skips_all_without_clicking():
@@ -234,3 +235,121 @@ def test_discover_all_wechat_client_runs_only_client_source(monkeypatch):
     assert result == [item]
     assert called["entries"] == [_entry()]
     assert called["kwargs"]["names"] == {"测试号"}
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-11 P0/P1：批量、preflight、焦点重试
+# ---------------------------------------------------------------------------
+
+
+class BatchFakeRunner(FakeRunner):
+    def __init__(self, pages, articles=None, available=True):
+        super().__init__(pages, articles=articles, available=available)
+        self.batches = []
+        self.ensured = 0
+        self.untopped = 0
+        self.preflighted = 0
+
+    def preflight(self):
+        self.preflighted += 1
+        return {"ok": True}
+
+    def ensure_search(self):
+        self.ensured += 1
+        return {"ok": True, "mode": "existing_search"}
+
+    def untop(self):
+        self.untopped += 1
+        return {"ok": True}
+
+    def open_articles(self, titles, page=0):
+        self.batches.append((list(titles), page))
+        results = []
+        for title in titles:
+            result = self.open_article(title)
+            results.append({"title": title, **result})
+        return {"ok": True, "results": results, "items": self.pages.get(page, []), "fatal": ""}
+
+
+def test_batch_runner_processes_page_candidates_in_one_call():
+    old = "上一次已经见过的标题"
+    runner = BatchFakeRunner({0: _titles("今天新增的文章甲", "今天新增的文章乙", old)})
+    key = wc._source_key(_entry())
+    state = {"sources": {key: {"seen": [wc._norm_title(old)]}}}
+
+    items, health = wc.discover_wechat_client(state, [_entry()], runner=runner)
+
+    assert [x["title"] for x in items] == ["今天新增的文章甲", "今天新增的文章乙"]
+    assert runner.batches == [(["今天新增的文章甲", "今天新增的文章乙"], 0)]
+    assert runner.preflighted == 1
+    assert runner.ensured == 1
+    assert runner.untopped == 1
+    assert health["new"] == 2
+
+
+def test_batch_partial_failure_does_not_mark_failed_title_seen():
+    class PartialRunner(BatchFakeRunner):
+        def open_articles(self, titles, page=0):
+            self.batches.append((list(titles), page))
+            return {
+                "ok": False,
+                "results": [
+                    {"title": titles[0], "url": "https://mp.weixin.qq.com/s/ok",
+                     "closed": True, "homepage": True, "error": ""},
+                    {"title": titles[1], "url": "", "closed": False,
+                     "homepage": False, "error": "主页未找到标题"},
+                ],
+                "items": self.pages.get(page, []),
+                "fatal": "",
+            }
+
+    runner = PartialRunner({0: _titles("成功取到链接的新文章标题", "取链接失败的新文章标题")})
+    key = wc._source_key(_entry())
+    state = {"sources": {key: {"seen": ["更早的已见标题"]}}}
+
+    items, health = wc.discover_wechat_client(state, [_entry()], runner=runner)
+
+    assert [x["title"] for x in items] == ["成功取到链接的新文章标题"]
+    assert wc._norm_title("成功取到链接的新文章标题") in state["sources"][key]["seen"]
+    assert wc._norm_title("取链接失败的新文章标题") not in state["sources"][key]["seen"]
+    assert health["new"] == 1
+
+
+def test_focus_error_retries_and_reuses_search_window():
+    class FlakyRunner(BatchFakeRunner):
+        def __init__(self, pages):
+            super().__init__(pages)
+            self.search_calls = 0
+
+        def search_account(self, name):
+            self.search_calls += 1
+            if self.search_calls == 1:
+                raise RuntimeError("微信窗口已失去焦点，停止输入关键词。")
+            return {"ok": True}
+
+    runner = FlakyRunner({0: _titles("重试后成功的新文章")})
+    state = {"sources": {}}
+
+    items, health = wc.discover_wechat_client(
+        state, [_entry()], include_baseline=True, runner=runner
+    )
+
+    assert [x["title"] for x in items] == ["重试后成功的新文章"]
+    assert runner.search_calls == 2
+    assert runner.ensured >= 1
+
+
+def test_preflight_failure_skips_all_without_clicking():
+    class BlockedRunner(BatchFakeRunner):
+        def preflight(self):
+            raise wc.WechatClientUnavailable("微信主窗口已最小化；请恢复主窗口后再跑")
+
+    runner = BlockedRunner({0: _titles("不该打开的文章")})
+    state = {"sources": {}}
+
+    items, health = wc.discover_wechat_client(state, [_entry()], runner=runner)
+
+    assert items == []
+    assert health["skipped"] == ["测试号"]
+    assert runner.searches == []
+    assert health["errors"][0][1] == "preflight"
