@@ -15,12 +15,13 @@
 |---|---|
 | 总结文章链接、原文、视频或字幕 | PIPELINES §2；文章 `articles/run.py`，视频 `videos/run.py` |
 | 跑一次 / 跑监控 | PIPELINES §4；默认 B站 + scys，公众号单独 `--mode wechat-client`（优先，微信前台）或 `--mode weread`（备用）。跑完若要验证接地：按 §3.9 跑 `audit_note_grounding.py --recent-hours 6` + 消费异步复审队列 |
-| 公众号每日增量（微信客户端） | `python monitors/run.py --mode wechat-client --apply`；**首次添加默认跨页抓最近 20 篇（存量 URL 自动跳过）**，`--client-baseline-only` 只建首屏基线，`--names <号>` 单号调试；2026-12-11 全量端到端已验证（2 号 27.5s，close-tab 版本；现每号收尾改为 restore-search，预计 +0.3–1.5s/号待复测），搜索默认走 UIA 标题校验，账号卡命中已修（精确等名/首卡描述行锚点），每号成功/失败都自动恢复到搜一搜标签；运行前把 ZCode/Chrome 等前台窗口最小化，运行期间不要用鼠标键盘；见 [wechat-client-monitor](references/wechat-client-monitor.md) |
-| 新增公众号监控 | `python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply`（自动写 `subscriptions.json` 的 wechat 列表并跑首跑：跨页抓最近 20 篇、存量 URL 跳过；之后全量默认只抓新增）；已在名单则直接跑该号；`--mode` 隐含为 `wechat-client` | 手改 `subscriptions.json` 后只建基线；没建档就 `--names`（会走首跑抓取） |
+| 公众号每日增量（微信客户端） | `python monitors/run.py --mode wechat-client --apply`；默认 `collect` 先读清单，再批量取链接。首跑默认跨屏抓最近 20 篇，存量 URL 跳过；`--client-baseline-only` 只建首屏基线；`--names <号>` 可单号运行。前台操作和故障处理见 [微信客户端监控](references/wechat-client-monitor.md) |
+| 新增公众号监控 | `python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply`（登记订阅并跑该号，隐含 `--mode wechat-client`）；已有订阅直接按该号的监控状态运行。仅需首屏基线时加 `--client-baseline-only` |
 | 关注 / 订阅账号 | [监控说明](monitors/README.md)；B站走 `--subscribe` 查重，不手改名单 |
 | 新增公众号 / 解析 bookId | `scripts/wechat_skill.py resolve --name "<公众号>"`（底层跨项目技能 `selfmedia-backend`：`searchbiz` → fakeid → `MP_WXS_`，结果缓存 `monitors/.mp_bookid_cache.json`）；不再手工抄 id；见 [mp-backend-cdp](references/mp-backend-cdp.md) |
 | 微信搜一搜 / 同业文章调研 | `scripts/wechat_skill.py search` → `fetch`（底层跨项目技能 `wechat-content` 的 web 通道）；按 `brief-template` 拆解；见 [weixin-search-broker](references/weixin-search-broker.md) |
-| 公众号补全 / 补到指定日期 | PIPELINES §4；`--weread-backfill`，旧代理 `--backfill` 已停用 |
+| 公众号补全 / 补到指定日期 | PIPELINES §4；`--weread-backfill`（需 weread 登录态），旧代理 `--backfill` 已停用；客户端 `--client-backfill --since …` 已同步本机，待真机验收 |
+| 继续客户端监控改造（2026-12-12，待真机验收） | [改造交接](docs/plans/PLAN-20261212-wechat-client-optimization.md)：先读末尾的离线验证记录，再按 §7 真机验收；§4 是技能与项目的接口契约 |
 | 补齐 UP 主历史视频 | PIPELINES §6；抓取须经 `scripts/run_with_env.py` 包装 |
 | 补齐 scys / 生财有术 | PIPELINES §7 + [scys SOP](references/scys-fetch-sop.md) §9；长任务走 launcher |
 | 补齐系列课 | PIPELINES §5；单集随普通队列，整季走 `backfill_series.py` |

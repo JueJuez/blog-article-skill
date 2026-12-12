@@ -279,13 +279,23 @@ OPENAI_API_KEY=sk-xxxx
 | `WEREAD_RISK_COOLDOWN_HOURS` | 12 | 连环码触发后的冷却时长（小时），到期自动恢复 |
 | `WEREAD_LIST_GAP` | 2 | weread 每号列表请求间隔下限（秒，+0~1s 抖动）；防封纪律：单日十几请求封顶，勿调小 |
 | `WEREAD_DAILY_PAGES` | 1 | （已由时间窗语义取代，保留兼容）每号每次运行拉的基础页数 |
-| `WECHAT_CLIENT_FIRST_RUN_LIMIT` | 20 | 微信客户端源首跑只建基线的条数（首屏，不翻页；`--client-include-baseline` 可改为总结首屏） |
-| `WECHAT_CLIENT_MAX_PAGES` | 20 | 微信客户端源单号单次增量最多扫描页数（1 页约 20 条；20 页≈400 条，超限告警） |
-| `WECHAT_CLIENT_PAGE_ITEMS` | 20 | 客户端主页每次 `--list/--scroll-page` 返回候选上限 |
+| `WECHAT_CLIENT_FLOW` | `collect` | 客户端先读清单再取链接。`legacy` 回退旧流程，旧版技能也会触发回退 |
+| `WECHAT_CLIENT_FIRST_RUN_LIMIT` | 20 | 首跑跨屏取链的候选上限。加 `--client-baseline-only` 时仅写首屏基线 |
+| `WECHAT_CLIENT_COLLECT_SCREENS` | 12 | 首跑或增量一次采集清单的屏数上限 |
+| `WECHAT_CLIENT_BACKFILL_SCREENS` | 200 | 按日期补齐一次采集清单的屏数上限 |
+| `WECHAT_CLIENT_COLLECT_MAX_ITEMS` | 10000 | 原始清单条数上限，包含相邻屏重叠条目 |
+| `WECHAT_CLIENT_BATCH_CHUNK` | 40 | 单次批量取链的标题数上限 |
+| `WECHAT_CLIENT_MAX_SCROLL_DOWN` | 12 | 批量中每篇标题向下查找的次数上限 |
+| `WECHAT_CLIENT_BACKFILL_DAYS` | 30 | `--client-backfill` 省略 `--since` 时的天数 |
+| `WECHAT_CLIENT_BACKFILL_STATE` | `monitors/.wxclient_backfill.json` | 补齐断点文件，可用独立路径进行验收 |
+| `WECHAT_CLIENT_UIA_PROBE` | 0 | 设为 `1` 输出主页 UIA 探针到技能日志目录 |
+| `WECHAT_IDENTITY_GATE` | 1 | 抓到正文后，核对可识别的页面号名与订阅名、别名是否一致 |
+| `WECHAT_CLIENT_MAX_PAGES` | 20 | `legacy` 单号单次增量扫描页数上限 |
+| `WECHAT_CLIENT_PAGE_ITEMS` | 20 | `legacy` 每次 `--list/--scroll-page` 返回候选上限 |
 | `WECHAT_CLIENT_MIN_TITLE_LEN` | 8 | 客户端主页候选最短标题长度（过短的多为时间/元数据，直接过滤） |
 | `WECHAT_CLIENT_ACCOUNT_GAP` | 3 | 客户端源号间停顿秒数 |
-| `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 客户端源篇间停顿秒数 |
-| `WECHAT_CLIENT_MAX_ARTICLE_FAILS` | 2 | 连续多少篇取链接失败即中止该号（窗口/OCR 可能已异常） |
+| `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 逐篇兼容路径的篇间停顿秒数 |
+| `WECHAT_CLIENT_MAX_ARTICLE_FAILS` | 4 | 项目侧连续取链失败阈值。批量中尚未执行的条目不计失败 |
 | `WECHAT_CLIENT_TOPMOST` | 1 | 运行期把微信窗口置顶（脚本结束恢复）；显式 `0` 关闭 |
 | `WECHAT_CLIENT_FOCUS_RETRIES` | 2 | 失焦/遮挡类失败的有界重试次数（重试前 ensure-search） |
 | `WECHAT_CLIENT_CTRL_CLICK` | 0 | 实验：点账号卡时按 Ctrl，尝试新标签/新窗口；默认关 |

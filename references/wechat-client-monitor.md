@@ -1,21 +1,10 @@
 # 微信公众号客户端监控（wechat-client）
 
-> 建立：2026-12-11。数据源是 **Windows 微信桌面客户端** + 跨项目技能 `content/wechat-content`
-> 的 client 通道，不再依赖 weread 登录态/过码。入口：
-> `python monitors/run.py --mode wechat-client --apply`。
-> 这是**人在场、前台**模式：运行期间微信窗口被自动点击，不能同时使用鼠标键盘；不进入
-> `--mode auto` / `--parallel` / 自动调度。
+> 入口是 `python monitors/run.py --mode wechat-client --apply`。需要已登录且可操作的 Windows 微信主窗口、
+> `wechat-content` 技能和独占前台。运行期间暂停使用鼠标键盘。该入口独立于 `auto`、并行模式和自动调度。
 >
-> **状态（2026-12-11 P0/P1 已实现）**：客户端单步链路已实机验证（搜一搜 → 公众号主页 → 列表/翻页 →
-> 打开文章复制 mp 链接 → 关闭回主页）。2026-12-10 晚 7 次搜一搜尝试仅 1 次成功，6 次死在
-> 窗口/焦点；本轮已加：常驻搜一搜窗口（`ensure-search` + 后退恢复）、运行期置顶（`--topmost`）、
-> 焦点看门狗 + 有界重试、preflight、单进程批量取链接（`open --batch`）、条件轮询等待、
-> 跳过读全文（`--skip-text`）、快速滚轮、计时与失败证据留存。
->
-> **实机进度**：单号首跑基线 **16.5s**（账号 11.3s：搜索 11s + 主页 3s）；首屏只识别到 **4 篇**，
-> 基线按实际识别条数写入（不强行凑 20）。批量取链接与“搜索页后退恢复”尚未在干净前台验证。
-> 2026-12-11 09:29 的一次 `search` 失败证据显示 **Chrome（B 站）在最前台**，脚本按设计停手，
-> 不是失焦 bug。**`run.py --mode wechat-client --apply` 的全自动端到端仍需一次干净前台验收**。
+> 2026-12-12 改造已通过离线验证与本机技能对账。新版默认 `collect`，真机结果待验收。
+> 当前用法见 §0.2 和 §2，2026-12-11 的真机样本按旧流程记录。
 
 ## 0. 2026-12-11 实测记录与验收状态
 
@@ -56,14 +45,7 @@
   预计 +0.3–1.5s/号，待下次全量复测）。中金点睛首跑基线 4 篇、哥飞首跑基线 1 篇
   （首屏大图置顶块只识别到 1 篇），两号增量均 0 新文。哥飞基线已写入 `wxclient:` 条目。
 
-新会话验收建议：
-
-1. 微信只留一个已登录主窗口；把 ZCode/编辑器等前台窗口最小化（Windows 前台锁会阻止
-   `SetForegroundWindow`，ZCode 在最前时脚本切不过去）。
-2. `python scripts/wechat_skill.py check` + `python ~/.zcode/skills/wechat-content/scripts/wechat_content.py check --json`。
-3. 单号首跑：`python monitors/run.py --mode wechat-client --apply --names 中金点睛`（应只建基线，无笔记）。
-4. 再跑一次同命令：有新增时应逐篇取 URL，日志出现 `[wechat-client] 新文 N`，正文进 `pending_summaries`。
-5. 若 `search` 仍报失焦：先执行技能 `open --close-window` 清窗口，再跑；仍失败则停手上报，不连续重点。
+当前验收步骤见[改造交接](../docs/plans/PLAN-20261212-wechat-client-optimization.md) §7。
 
 ### 0.1 2026-12-11 晚间：财联社/九边实机与列表读取规则
 
@@ -100,6 +82,14 @@
 - **增量滚动**：`open --scroll-next` 原地向下滚一屏、不回顶部（`--scroll-steps` 默认 4），
   避免翻页时“上移下移”和发帖位移导致的错位；`open --scroll-page N` 保留“回顶部再定位”语义。
 
+## 0.2 2026-12-12 改造（进行中，未真机验收）
+
+项目和技能已完成离线联调。`collect` 先核对主页身份、滚屏采集清单、合并跨屏条目，再按计划批量取链接。日常计划遇到已见边界停止选文，首跑最多选 20 篇。历史状态机和排障记录可在 §3、§4 查阅。新流程的接口、离线证据和真机清单见[改造交接](../docs/plans/PLAN-20261212-wechat-client-optimization.md)。
+
+- 健康度自报 `flow=`（实际走的流程）；技能副本过旧时带警告 `skill_unsupported`，并自动走旧流程。
+- 抓到正文后的错号拦截默认开（`WECHAT_IDENTITY_GATE=0` 关）：页面号名与订阅名/别名不一致的文章不总结，留痕 `monitors/.wxclient_identity_mismatch.json`。
+- `--client-backfill --names <号> --since <日期> [--until <日期>]` 按日期预览。带 `--apply` 后取链接并交接正文，断点保存已取链接与待交接任务。预览和真机操作均需微信前台。
+
 ## 1. 前置条件
 
 1. Windows 10+，微信桌面客户端已登录，主窗口可见（不能只在托盘）。
@@ -111,22 +101,25 @@
 
 ## 2. 命令
 
-```bash
+```powershell
 # 预检（不点击）：技能安装位置 + 微信窗口
 python scripts/wechat_skill.py check
-python ~/.zcode/skills/wechat-content/scripts/wechat_content.py check --json
+python "$env:USERPROFILE/.zcode/skills/wechat-content/scripts/wechat_content.py" check --json
 
-# 首跑：只建最近 20 篇基线，不产笔记
+# 首跑：跨屏收集最近 20 篇候选并抓链接和正文
 python monitors/run.py --mode wechat-client --apply
 
-# 首跑但把当前首屏也总结（一次性）
-python monitors/run.py --mode wechat-client --apply --client-include-baseline
+# 首跑仅建首屏基线
+python monitors/run.py --mode wechat-client --apply --client-baseline-only
 
 # 只跑某个号（调试/单号验收）
 python monitors/run.py --mode wechat-client --apply --names 中金点睛
 
 # 预览（不抓正文/不落 state）
 python monitors/run.py --mode wechat-client
+
+# 按日期补齐预览。对数后用同一日期范围加 --apply
+python monitors/run.py --client-backfill --names '<号>' --since '<起始日期>' --until '<结束日期>'
 ```
 
 > **注意**：客户端模式的“预览”仍会真实操作微信窗口（搜索、点账号卡、翻页），只是不写 state；
@@ -134,15 +127,16 @@ python monitors/run.py --mode wechat-client
 
 单号人工 spike（不进监控）：
 
-```bash
-python ~/.zcode/skills/wechat-content/scripts/wechat_content.py open --account "中金点睛" --json
-python ~/.zcode/skills/wechat-content/scripts/wechat_content.py open --list --json
-python ~/.zcode/skills/wechat-content/scripts/wechat_content.py open --title "<标题>" --copy-url --close --json
-python ~/.zcode/skills/wechat-content/scripts/wechat_content.py open --scroll-page 1 --json
-python ~/.zcode/skills/wechat-content/scripts/wechat_content.py open --close-window --json
+```powershell
+$wechatContentCli = "$env:USERPROFILE/.zcode/skills/wechat-content/scripts/wechat_content.py"
+python $wechatContentCli open --account '中金点睛' --json
+python $wechatContentCli open --list --json
+python $wechatContentCli open --title '<标题>' --copy-url --close --json
+python $wechatContentCli open --scroll-page 1 --json
+python $wechatContentCli open --close-window --json
 ```
 
-## 3. 状态机
+## 3. 旧流程状态机（`legacy`）
 
 每个号独立 source key：`wxclient:<share_url 或 mp_id 或 name>`。
 
@@ -198,7 +192,7 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 
 **不再每号关闭 AppEx**：公众号主页和搜一搜常驻同一窗口，关闭会把下一号要复用的搜索页一起关掉。
 
-## 4. 失败与恢复
+## 4. 旧流程排障记录（`legacy`）
 
 | 现象 | 处理 |
 |---|---|
@@ -220,18 +214,7 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 
 ## 5. 环境变量
 
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `WECHAT_CLIENT_FIRST_RUN_LIMIT` | 20 | 首跑基线条数（只首屏，不翻页） |
-| `WECHAT_CLIENT_MAX_PAGES` | 20 | 单号单次增量最多扫描页数（≈20 条/页） |
-| `WECHAT_CLIENT_PAGE_ITEMS` | 20 | 每次 `--list/--scroll-page` 返回候选上限 |
-| `WECHAT_CLIENT_MIN_TITLE_LEN` | 8 | 主页候选最短标题长度；短标题会被过滤 |
-| `WECHAT_CLIENT_ACCOUNT_GAP` | 3 | 号间停顿秒数 |
-| `WECHAT_CLIENT_ARTICLE_GAP` | 2 | 逐篇兼容路径的篇间停顿（批量路径内部默认 800ms） |
-| `WECHAT_CLIENT_MAX_ARTICLE_FAILS` | 2 | 连续失败多少篇中止该号 |
-| `WECHAT_CLIENT_FOCUS_RETRIES` | 2 | 失焦/遮挡类失败的有界重试次数（重试前 ensure-search） |
-| `WECHAT_CLIENT_TOPMOST` | 1 | 运行期把微信窗口置顶；显式 `0` 关闭 |
-| `WECHAT_CLIENT_CTRL_CLICK` | 0 | 实验：点账号卡时按 Ctrl，尝试新标签/新窗口；默认关（主页更像同窗口导航，靠后退恢复搜索页） |
+默认流程、扫描上限、断点文件、身份校验及旧流程参数统一见[配置说明](config.md)。
 
 ## 6. 与 weread 源的关系
 
@@ -245,7 +228,7 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 ## 7. 已知限制
 
 - Windows-only；微信版本/缩放变化会让 OCR 坐标失效，先跑技能 `open --calibrate` 重标。
-- 主页首屏约 20 条；首屏可能是 1 张大图推荐卡 + 下文，增量靠逐页扫描，单次安全上限 20 页；更早历史不做回溯。
+- 首屏可能被大图推荐卡占据。清单扫描上限按首跑/增量与按日期补齐分别配置，超过上限时检查健康度与断点状态。
 - **日期不是卡片自带**：取列表分组头（今天/昨天/前天/星期X/N天前/N月N日）；卡片首次出现在屏幕
   顶部而分组头已滚出视口时，该条日期为空。纯计数按卡片顺序，不受影响；按日期截止的采集需要
   相邻屏重复出现补日期，深页仍可能有缺口。
@@ -254,6 +237,12 @@ item 形状与 weread 同形，直接进 `apply_summaries` 的 `route=article`�
 - **同名视频号**：结果页公众号卡下方常有同名视频号卡；现已按上下文排除（视频号/N条视频），
   但若 OCR 同时漏掉两边标签，会进入有界报错而不是盲点。
 - `verified/opened` 不能作为硬门槛：OCR 标题带空格/错字，文章页校验会假阴性；以 URL + closed/homepage 为准。
+- **取链接走 UIA（2026-12-11 修复）**：窗口较宽时标题栏有两个「×」（标签页 × 与窗口关闭 ×），
+  OCR 锚点会选错，导致「…」菜单打不开、整号取链接失败。现优先用 Chromium UIA 的
+  `AppMenuButton`（更多）+ 菜单项「复制链接」按矩形点击，OCR 路径仅兜底。
+- **托盘恢复的主窗口不接收合成输入**：微信已收进托盘时，程序 `ShowWindow` 恢复的窗口虽可见、
+  UIA 正常，但点击/按键无效；需一次真实激活（点任务栏/托盘图标，或开通知中心再 Esc）。
+  监控报 `已点击「搜索网络结果」，未找到搜一搜结果窗口` 且窗口是刚恢复的，先按此处理。
 - Windows 前台锁：ZCode/编辑器在最前时，脚本的 `SetForegroundWindow` 可能被系统拒绝。
   **运行前把 ZCode 等前台窗口最小化**，只留微信；否则会报“微信窗口已失去焦点”。
 - 只读：不发布、不留言、不群发、不做账号池/批量爬取。
@@ -271,22 +260,16 @@ python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply
 然后按 `--mode wechat-client` 跑首跑。分步说明：
 
 1. **确认显示名**：在微信搜一搜按“账号”tab 找到目标公众号，取**账号卡上的显示名**（含空格/符号也算）。
-   同名视频号/个人号排第一时不要直接接入——`open --account` 会按首卡/描述行点击，可能进错页面（有界报错，不会落错数据）。
+   搜索结果有相近账号时，可从日志确认主页身份和错号拦截结果。
 2. **登记 + 首跑**：上面的 `--add-wechat` 命令会写订阅并跑首跑；首跑默认**跨页抓最近 20 篇**
    （`WECHAT_CLIENT_FIRST_RUN_LIMIT`），逐篇取 mp 直链交 `apply_summaries`；URL 已在总结登记表的
    只 mark_seen、不重复入队（存量排除）。只想建基线不抓文章时加 `--client-baseline-only`。
    首跑成功后 `state.json` 会写该号 `wxclient:` 条目（seen/baseline），之后默认只抓新增。
-3. **日常**：直接跑全量 `python monitors/run.py --mode wechat-client --apply`。每号约 10s
-   （搜索 3.7s + 打开主页 4.2s + `restore-search` 收尾，号间停顿另计）；首跑的 20 篇另计（逐篇取链接）。
+3. **日常**：运行 `python monitors/run.py --mode wechat-client --apply`，查看各号搜索、清单采集与取链耗时。
 4. **验收**：日志出现 `[wechat-client] <号>: Ns · 新文 M`、`首跑抓取 20`、`存量跳过 N` 等；
    异常时看 `📊` 健康度与 `%LOCALAPPDATA%\wechat-content\logs\` 证据图。
 
 注意：显示名必须与搜一搜账号卡一致（`aliases` 不参与客户端搜索）；首屏只识别到 1–4 篇是布局
 导致的，首跑 20 会跨页补齐；新增号后先单号跑一次，确认能进主页再并入全量。
 
-**验证状态（2026-12-11 晚间）**：标准入口/首跑 20/跨页/存量跳过/`--client-baseline-only` 已实现，
-单测通过；哥飞截止 11-20 纯计数 18/18、九边前 20 篇 20/20、财联社前 20 卡可稳定读取。
-本轮修复：批量标题拼接（PS 5.1 数组）、同名视频号卡误点、主页判定、关闭回主页判定、
-最大化窗口 2x 渲染（Normalize-Window）、搜一搜落地页输入框定位、账号 tab 等待、多行标题合并、
-贴图/付费跳过、`open --scroll-next` 增量滚动。详见 §0.1。
-首次真实接入与首跑 20 的完整链路仍需一次干净前台验收：`--add-wechat "<显示名>" --category "<分类>" --apply`。
+新版首跑取链与正文交接的现场结果待验收。旧版计数样本可查 §0.1。

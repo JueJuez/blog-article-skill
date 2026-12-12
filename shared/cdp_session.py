@@ -192,6 +192,8 @@ class SharedCdpSession(_skill.CdpSession):
         """单篇微信正文 → (title, body, 0) 或 None（撞墙/过短/失败）。
 
         复用本会话已建立的 context（live 或 profile_clone），不另起浏览器。
+        成功时顺手记录账号身份（2026-12-12，见 articles.fetch.get_mp_identity）：
+        撞墙篇直连那次拿到的是墙页、取不到号名，错号终检全靠这里补记。
         """
         page = self.new_page()
         try:
@@ -203,6 +205,12 @@ class SharedCdpSession(_skill.CdpSession):
                 return None
             if len(body.strip()) < 100:
                 return None
+            # 页面还开着，只有这里拿得到 HTML；观测零件，失败一律吞掉，不影响抓取结果。
+            try:
+                from articles.fetch import _record_mp_identity
+                _record_mp_identity(url, page_html(page))
+            except Exception:
+                pass
             return (title, body, 0)
         except Exception:
             return None

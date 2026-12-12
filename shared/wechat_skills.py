@@ -54,6 +54,34 @@ def _tail(text: str, limit: int = 400) -> str:
     return text[-limit:].replace("\n", " | ")
 
 
+# 技能失败文本里的 ASCII 错误标记（2026-12-12 与技能侧约定；标记→类别的对照在
+# monitors/wechat_client.classify_skill_error）。标记**不一定在行首**：Python 入口打印的是
+# 「[error] WX_…」，PowerShell 原始报错是「<脚本路径> : WX_…」，所以按「行内出现」找。
+_ERROR_MARK_RE = re.compile(r"WX_[A-Z_]+")
+
+
+def _error_text(stderr: str) -> str:
+    """技能失败文本 = WX_* 标记行 + 末尾片段。
+
+    PowerShell 报错动辄上千字符：只用 _tail 会把带标记的那行截掉，调用方就分不清
+    「进错号 / 微信在托盘 / 失焦 / 窗口状态未知」。标记行按首次出现的顺序去重，各截 160 字。
+    """
+    text = (stderr or "").strip()
+    if not text:
+        return ""
+    marks: list[str] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        found = _ERROR_MARK_RE.search(line)
+        if found and found.group(0) not in seen:
+            seen.add(found.group(0))
+            marks.append(line.strip()[:160])
+    if not marks:
+        return _tail(text)  # 没有标记：与旧行为逐字一致
+    tail = _tail(text, 200)
+    return " | ".join(marks + [tail]) if tail else " | ".join(marks)
+
+
 def python_exe() -> str:
     return os.environ.get(SKILL_PYTHON_ENV) or sys.executable
 
@@ -112,19 +140,33 @@ def _run(cmd: list[str], *, cwd: Path, timeout: int) -> subprocess.CompletedProc
 
 
 def _json_stdout(proc: subprocess.CompletedProcess, what: str):
+    # 失败文本走 _error_text 而不是 _tail：搜索 / 进主页等单步调用的错误同样带 WX_* 标记
+    # （WX_NO_SEARCH_WINDOW、WX_IDENTITY_MISMATCH…），截尾会把它截掉，上层就分不清类别。
     text = (proc.stdout or "").strip().lstrip("\ufeff")
+    err = _error_text(proc.stderr)
     if not text:
         raise WechatSkillError(
-            f"{what} 无 JSON 输出（exit={proc.returncode}）"
-            + (f"：{_tail(proc.stderr)}" if _tail(proc.stderr) else "")
+            f"{what} 无 JSON 输出（exit={proc.returncode}）" + (f"：{err}" if err else "")
         )
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:
         raise WechatSkillError(
             f"{what} 输出不是合法 JSON（exit={proc.returncode}）：{text[:300]!r}"
-            + (f" | {_tail(proc.stderr)}" if _tail(proc.stderr) else "")
+            + (f" | {err}" if err else "")
         ) from exc
+
+
+def _parse_json_object(text: str):
+    """stdout 文本 → dict；空 / 不是 JSON / 不是对象 → None（是否回读落点文件由调用方决定）。"""
+    stripped = (text or "").strip().lstrip("\ufeff")
+    if not stripped:
+        return None
+    try:
+        payload = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 # --------------------------------------------------------------------------- bookId 缓存
@@ -438,7 +480,12 @@ def client_restore_search(*, timeout: int = 60) -> dict:
 def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 8,
                         topmost: bool = False, ctrl_click: bool = False,
                         timeout: int = 180) -> dict:
-    """在搜一搜结果页点击公众号卡，返回主页可见文章候选（无 URL）。"""
+    """在搜一搜结果页点击公众号卡，返回主页可见文章候选（无 URL）。
+
+    2026-12-12 起成功返回另带 ``profile_name``（主页显示的号名）与 ``identity``
+    （``ok``=技能已校验是请求的号 / ``unverified``=未能校验）。进了别的号时技能 exit≠0，
+    错误文本带 ``WX_IDENTITY_MISMATCH``。
+    """
     if not (name or "").strip():
         raise ValueError("公众号名称不能为空")
     args = ["open", "--account", name.strip(),
@@ -501,11 +548,23 @@ def client_close_window(timeout: int = 60) -> dict:
 
 
 def client_open_articles(titles: list[str], *, page: int = 0, topmost: bool = True,
-                         skip_text: bool = True, timeout: int = 900) -> dict:
-    """单进程批量取链接：返回 {results:[{title,url,closed,homepage,error}], items, fatal}。
+                         skip_text: bool = True, timeout: int = 900,
+                         profile_title: str = "", allow_scroll_down: bool = False,
+                         no_top: bool = False, max_scroll_down: int = 12) -> dict:
+    """单进程批量取链接：返回 {results:[{index,title,url,closed,homepage,error,open_ms,copy_ms,close_ms}],
+    items, fatal, stopped_because, timings}。
 
     崩溃兜底：技能进程被强杀时 stdout 可能为空，批量脚本每篇都会写 `--batch-out`；
     这里优先读回那份部分结果，避免整批丢失。
+
+    2026-12-12 新增参数**只有显式传入才会出现在命令行**，旧调用（monitor 旧流程、一次性脚本）
+    的命令行与行为保持原样：
+      - profile_title → `--profile-title`：主页身份校验用的号名（空串不传）；
+      - allow_scroll_down → `--allow-scroll-down --max-scroll-down N`：一次批量可跨屏向下找标题；
+      - no_top → `--no-top`：不回顶部，从当前视口接着上一块往下找。
+
+    results 每条的 ``index`` 是输入下标（0 起）；批量中途 fatal 时，剩余篇没有 result 条目
+    （调用方按 index 回配，缺失的算「未执行」而不是失败）。
     """
     cleaned = [str(t).strip() for t in titles or [] if str(t).strip()]
     if not cleaned:
@@ -522,6 +581,13 @@ def client_open_articles(titles: list[str], *, page: int = 0, topmost: bool = Tr
         cmd.append("--topmost")
     if skip_text:
         cmd.append("--skip-text")
+    profile_title = str(profile_title or "").strip()
+    if profile_title:  # 空串/纯空白不传，交给技能用自己的校验
+        cmd += ["--profile-title", profile_title]
+    if allow_scroll_down:
+        cmd += ["--allow-scroll-down", "--max-scroll-down", str(max(1, int(max_scroll_down)))]
+    if no_top:
+        cmd.append("--no-top")
     try:
         try:
             proc = _run(cmd, cwd=root, timeout=timeout)
@@ -539,6 +605,7 @@ def client_open_articles(titles: list[str], *, page: int = 0, topmost: bool = Tr
             payload = None
             returncode = -1
             stderr = str(exc)
+        err_text = _error_text(stderr)
         if payload is None and out_path.is_file():
             try:
                 payload = json.loads(out_path.read_text(encoding="utf-8"))
@@ -546,14 +613,92 @@ def client_open_articles(titles: list[str], *, page: int = 0, topmost: bool = Tr
                 payload = None
         if isinstance(payload, dict):
             if returncode != 0:
-                payload.setdefault("_error", _tail(stderr) or f"exit={returncode}")
+                payload.setdefault("_error", err_text or f"exit={returncode}")
             return payload
         raise WechatSkillError(
-            f"批量取链接无 JSON 输出（exit={returncode}）"
-            + (f"：{_tail(stderr)}" if _tail(stderr) else "")
+            f"批量取链接无 JSON 输出（exit={returncode}）" + (f"：{err_text}" if err_text else "")
         )
     finally:
         for path in (batch_path, out_path):
+            try:
+                path.unlink()
+            except Exception:
+                pass
+        try:
+            tmpdir.rmdir()
+        except Exception:
+            pass
+
+
+def client_collect(account: str, *, max_screens: int, max_items: int,
+                   stop_date_tokens: Iterable[str] = (), scroll_steps: int = 4,
+                   min_title_len: int = 8, topmost: bool = True,
+                   uia_probe_out: str = "", timeout: int = 300) -> dict:
+    """只滚不点、逐屏返回公众号主页清单（2026-12-12；监控「先数后取」的第一步）。
+
+    调用 ``wechat_content.py open --collect --account <名> --collect-plan <abs>
+    --collect-out <abs> [--topmost]``。计划写进临时目录的 JSON（UTF-8）：
+    ``{max_screens, max_items, stop_date_tokens, scroll_steps, min_title_len, uia_probe_out}``；
+    stdout 是单个 JSON，stdout 缺失/不是 JSON 时回读 ``--collect-out`` 文件；最后清理临时文件。
+
+    返回::
+
+        {"ok": true, "mode": "collect", "account", "profile_name",
+         "identity": "ok"|"unverified",
+         "stopped_because": "max_screens"|"max_items"|"stop_date"|"no_progress"|"empty",
+         "screens": [{"index": 0, "items": [{"text","y","date","pinned","paid"}], "image_posts": 0}],
+         "item_total", "elapsed_ms", "timings"}
+
+    技能只逐屏返回原始条目（相邻屏有重叠），**不点任何文章**；跨屏合并/去重/日期接龙由
+    项目侧（``monitors/wechat_client.py``）做。进了别的号时技能 exit≠0，错误文本带
+    ``WX_IDENTITY_MISMATCH``；exit≠0 但已写出部分清单时，返回那份清单并带 ``_error``。
+    """
+    if not (account or "").strip():
+        raise ValueError("公众号名称不能为空")
+    root = wechat_content_dir()
+    tmpdir = Path(tempfile.mkdtemp(prefix="wxclient-collect-"))
+    plan_path = tmpdir / "collect_plan.json"
+    out_path = tmpdir / "collect_out.json"
+    plan = {
+        "max_screens": int(max_screens),
+        "max_items": int(max_items),
+        "stop_date_tokens": [str(t) for t in (stop_date_tokens or ())],
+        "scroll_steps": int(scroll_steps),
+        "min_title_len": int(min_title_len),
+        "uia_probe_out": str(uia_probe_out or ""),
+    }
+    plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    cmd = [python_exe(), str(root / "scripts" / "wechat_content.py"),
+           "open", "--collect", "--account", account.strip(),
+           "--collect-plan", str(plan_path), "--collect-out", str(out_path)]
+    if topmost:
+        cmd.append("--topmost")
+    try:
+        try:
+            proc = _run(cmd, cwd=root, timeout=timeout)
+            payload = _parse_json_object(proc.stdout)
+            returncode = proc.returncode
+            stderr = proc.stderr
+        except WechatSkillError as exc:
+            # 超时/进程异常：技能仍可能已逐屏写出部分清单。
+            payload = None
+            returncode = -1
+            stderr = str(exc)
+        err_text = _error_text(stderr)
+        if not isinstance(payload, dict) and out_path.is_file():
+            try:
+                payload = json.loads(out_path.read_text(encoding="utf-8"))
+            except Exception:
+                payload = None
+        if isinstance(payload, dict):
+            if returncode != 0:
+                payload.setdefault("_error", err_text or f"exit={returncode}")
+            return payload
+        raise WechatSkillError(
+            f"collect 无 JSON 输出（exit={returncode}）" + (f"：{err_text}" if err_text else "")
+        )
+    finally:
+        for path in (plan_path, out_path):
             try:
                 path.unlink()
             except Exception:

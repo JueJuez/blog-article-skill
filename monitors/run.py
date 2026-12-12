@@ -172,6 +172,17 @@ WECHAT_SOURCE_ENABLED = os.environ.get("WECHAT_SOURCE_ENABLED", "0") == "1"
 # monitors/weread.py（BOOK_ID_FALLBACK + .mp_cache.json + .mp_bookid_cache.json）；
 # 正文走 mp 直链，不经 weread。
 WEREAD_SOURCE_ENABLED = os.environ.get("WEREAD_SOURCE_ENABLED", "0") == "1"
+# ---- 微信客户端源：身份拦截（2026-12-12）----
+# 客户端靠「搜一搜 → 点账号卡」进主页，标题是弱键：进错号曾是静默错误（进了别的号也算成功，
+# mp_name 写的是请求名）。apply_summaries 抓到正文后、总结前做一次终检：页面真实号名既不等于
+# 订阅名、也不在别名里 → 不总结、记一笔。默认开；WECHAT_IDENTITY_GATE=0 关闭。
+WECHAT_IDENTITY_GATE = os.environ.get("WECHAT_IDENTITY_GATE", "1") != "0"
+# 错号条目的留痕文件（按 url 去重，供事后核对/补订阅别名）
+IDENTITY_MISMATCH_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".wxclient_identity_mismatch.json")
+_SECONDS_PER_DAY = 86400
+# 客户端预览（纯计数）时每号最多打印多少条计划，超出注明总条数
+_CLIENT_PLAN_PRINT_MAX = 60
 # ---- scys（生财有术）日常监控（「跑一下」第三源，2026-08-20 接入） ----
 # 复用 scripts/scys_batch_fetch.py 入口按领域增量抓新帖。窗口默认 7 天而非 1 天：
 # 新帖常在发布数日后才被标精华（互动也要时间发酵），窗口太窄会永久漏掉
@@ -683,7 +694,11 @@ def discover_all(subs: dict, state: dict, mode: str = "auto",
                  include_weread: bool = False, client_names=None,
                  client_include_baseline: bool = False,
                  client_baseline_only: bool = False,
-                 client_max_pages: int = None) -> list:
+                 client_max_pages: int = None,
+                 client_backfill_since: int = None,
+                 client_backfill_until: int = None,
+                 client_count_only: bool = False,
+                 client_backfill_state: str = None) -> list:
     all_new: list = []
 
     # ---------- 微信公众号客户端源（2026-12-11，人在场前台 UI 自动化） ----------
@@ -697,8 +712,14 @@ def discover_all(subs: dict, state: dict, mode: str = "auto",
             include_baseline=client_include_baseline,
             baseline_only=client_baseline_only,
             max_pages=client_max_pages,
+            # 2026-12-12：按日期补齐 / 纯计数（预览不点文章）；旧流程下 count_only 只告警不生效
+            backfill_since=client_backfill_since,
+            backfill_until=client_backfill_until,
+            count_only=client_count_only,
+            backfill_state_path=client_backfill_state,
         )
         print(f"📊 [wechat-client] {format_health(health)}")
+        _print_client_plans(health)
         return items
 
     token, vid = load_weread_auth()
@@ -1028,8 +1049,149 @@ def _acquire_session(holder: dict, max_attempts: int = 2):
     return s
 
 
+# ---------------------------------------------------------------------------
+# 微信客户端源（2026-12-12）：身份终检、补齐范围终筛、纯计数计划打印
+# ---------------------------------------------------------------------------
+def _norm_mp_name(name) -> str:
+    """公众号名规范化（去空白与标点、小写），用于「订阅名/别名 vs 页面号名」比对。"""
+    return re.sub(r"[\s\W_]+", "", str(name or "")).lower()
+
+
+def _record_identity_mismatch(it: dict, nickname: str) -> None:
+    """把错号条目追加到 IDENTITY_MISMATCH_PATH（按 url 去重）；写失败只告警，不影响本轮。"""
+    try:
+        rows = _load_json(IDENTITY_MISMATCH_PATH, [])
+        if not isinstance(rows, list):
+            rows = []
+        url = it.get("url", "")
+        if any(isinstance(row, dict) and row.get("url") == url for row in rows):
+            return
+        rows.append({"title": it.get("title", ""), "mp_name": it.get("mp_name", ""),
+                     "nickname": nickname, "url": url})
+        _save_json(IDENTITY_MISMATCH_PATH, rows)
+    except Exception as e:
+        print(f"[identity-block-err] 错号记录写入失败（不影响本轮）：{e}", file=sys.stderr)
+
+
+def _identity_blocked(it: dict, stats: dict) -> bool:
+    """客户端源条目的身份终检：页面号名既不等于订阅名、也不在别名里 → 拦截（返回 True）。
+
+    身份取自 articles.fetch.get_mp_identity(url)：本进程内最近一次抓取该 URL 时、从页面
+    ``var nickname = htmlDecode("…")`` 记下的真实号名。``og:article:author`` 是作者栏
+    （如「中金研究」），不等于号名，不能用。取身份的接口不存在/异常 → 放行并告警，
+    不让终检的缺失拖垮整轮。
+    """
+    if not WECHAT_IDENTITY_GATE:
+        return False
+    if it.get("source") != "wechat" or not it.get("mp_name"):
+        return False
+    try:
+        from articles import fetch as _fetch
+        identity = _fetch.get_mp_identity(it["url"])
+    except Exception as e:
+        print(f"[identity-warn] 取页面身份失败，放行：{it.get('title', '')}：{e}", file=sys.stderr)
+        return False
+    nickname = str((identity or {}).get("nickname") or "")
+    if not nickname:
+        return False
+    page = _norm_mp_name(nickname)
+    aliases = {_norm_mp_name(a) for a in (it.get("mp_aliases") or [])}
+    if page and page != _norm_mp_name(it["mp_name"]) and page not in aliases:
+        stats["identity_mismatch"] = stats.get("identity_mismatch", 0) + 1
+        print(f"[identity-block] {it.get('title', '')}｜订阅名 {it['mp_name']}"
+              f"｜页面号名 {nickname}｜{it.get('url', '')}")
+        _record_identity_mismatch(it, nickname)
+        return True
+    return False
+
+
+def _range_skip(it: dict, stats: dict, fetched_time=0) -> bool:
+    """补齐模式的精确日期终筛：发布时间落在范围外 → 计数 + 打印，返回 True（调用方跳过不总结）。
+
+    客户端列表的日期只是分组头，只能粗筛；这里用正文页的真实发布时间定筛
+    （since 当天 00:00 ≤ 时间 < until 次日 00:00）。没拿到发布时间时不拦——宁可多总结一篇，
+    也不静默丢。CDP 批量分支此前不回填 publish_time，这里顺手补上，否则终筛对它形同虚设。
+    """
+    bounds = it.get("client_backfill_range")
+    if not bounds:
+        return False
+    since_ts, until_ts = bounds
+    try:
+        ts = int(it.get("publish_time") or 0)
+    except (TypeError, ValueError):
+        ts = 0
+    if not ts and fetched_time:
+        try:
+            ts = int(fetched_time)
+        except (TypeError, ValueError):
+            ts = 0
+        it["publish_time"] = ts
+    if not ts:
+        return False
+    early = since_ts is not None and ts < since_ts
+    late = until_ts is not None and ts >= until_ts + _SECONDS_PER_DAY
+    if not (early or late):
+        return False
+    stats["out_of_range"] = stats.get("out_of_range", 0) + 1
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    print(f"[out-of-range] {it.get('title', '')}（发布于 {when}，"
+          f"{'早于' if early else '晚于'}补齐范围，跳过不总结）")
+    return True
+
+
+def _print_client_plans(health: dict) -> None:
+    """纯计数 / 预览：打印每号的计划清单（每号最多前 _CLIENT_PLAN_PRINT_MAX 条，超出注明总条数）。
+
+    只在 collect 流程产生了计划（health["plans"]）时输出；旧流程的 health 没有这个键。
+    """
+    for plan in health.get("plans") or []:
+        account = plan.get("account", "")
+        mode = plan.get("mode") or ""
+        label = {"backfill": "补齐", "first_run": "首跑", "incremental": "增量"}.get(mode, mode)
+        rows = plan.get("rows") or []
+        notes = []
+        if plan.get("paid"):
+            notes.append(f"付费 {plan['paid']}")
+        if plan.get("undated"):
+            notes.append(f"未标日期不计 {plan['undated']}")
+        if plan.get("undated_top"):
+            notes.append(f"顶部无日期按最新纳入 {plan['undated_top']}")
+        if plan.get("dates_missing"):
+            notes.append("列表日期全部缺失，无法按日期截断，只取顶部条目")
+        note = f"（{' · '.join(notes)}）" if notes else ""
+        if mode == "backfill":
+            print(f"📋 [client-backfill 计划] {account}：范围内 {plan.get('in_range', 0)} 篇{note}"
+                  f" · 断点已取 {plan.get('collected_prev', 0)} · 本次待取 {plan.get('to_fetch', 0)}")
+        else:
+            where = ""
+            if mode == "incremental":
+                where = " · 已到已见边界" if plan.get("boundary") else " · 未到已见边界"
+            print(f"📋 [client 计划] {account}：{label} · 本次待取 {plan.get('to_fetch', 0)} 篇{where}")
+        if plan.get("stopped_because"):
+            print(f"   清单停止原因：{plan['stopped_because']}")
+        if plan.get("gap_risk"):
+            print(f"   [注意] 相邻屏对齐存疑：{'、'.join(plan['gap_risk'])}（两屏之间可能漏段）")
+        for number, row in enumerate(rows[:_CLIENT_PLAN_PRINT_MAX], 1):
+            marks = ""
+            if row.get("paid"):
+                marks += "[付费]"
+            if row.get("pinned"):
+                marks += "[置顶]"
+            if row.get("collected"):
+                marks += "[已取]"
+            if row.get("failed"):
+                marks += "[上次失败]"
+            when = row.get("date") or "-"
+            print(f"   {number:>3}. {when:<11} {row.get('text', '')} {marks}")
+        if len(rows) > _CLIENT_PLAN_PRINT_MAX:
+            print(f"   …共 {len(rows)} 条")
+
+
 def apply_summaries(items: list, obsidian: bool = False, session=None,
-                    session_holder: dict = None, consume_prev_refetch: bool = True) -> None:
+                    session_holder: dict = None, consume_prev_refetch: bool = True,
+                    since_ts: int = None, until_ts: int = None) -> None:
+    """抓正文 → 总结 → 入队。since_ts/until_ts（2026-12-12）给了即补齐模式：用正文页的
+    真实发布时间做范围终筛，只作用于本次传入的条目。"""
     from articles.fetch import fetch_web_content, NEEDS_CDP, fetch_wechat_batch
     # 健康度统计：每轮运行结束打印一行，便于一眼看出监控是否健康
     stats = {
@@ -1038,7 +1200,12 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
         "article": 0, "ad_skip": 0, "short_skip": 0, "error": 0,
         "video_short_skip": 0,
         "empty_retry": 0, "short_content": 0,
+        "identity_mismatch": 0, "out_of_range": 0,
     }
+    # 范围随条目进入正文重试队列。已有重试条目继续用自己的范围，日常条目没有范围限制。
+    if since_ts is not None or until_ts is not None:
+        for it in items:
+            it["client_backfill_range"] = [since_ts, until_ts]
     # session_holder 由调用方提供时（串行 apply 块 / 并行 worker），会话所有权归调用方；
     # 未提供（refetch-only / backfill 等单进程模式）则用本地 holder 兜底，函数末尾负责关闭。
     _holder = session_holder if session_holder is not None else {}
@@ -1050,6 +1217,11 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
         refetch_prev = _load_json(PENDING_REFETCH_PATH, [])
         if refetch_prev:
             print(f"[refetch] 恢复上次限流未抓到正文的 {len(refetch_prev)} 篇，优先重抓")
+            # 上次在正文重试队列已写入、补齐断点尚未确认时被中断，保留已入队条目的重试次数。
+            queued = {(it.get("url"), tuple(it.get("client_backfill_range") or ()))
+                      for it in refetch_prev}
+            items = [it for it in items if not it.get("client_backfill_range")
+                     or (it.get("url"), tuple(it["client_backfill_range"])) not in queued]
             items = refetch_prev + items
     # 按发布时间倒序处理：新的先创建，使飞书 wiki 默认列表呈现「日期近在前，旧在后」
     items.sort(key=lambda x: x.get("publish_time", 0) or 0, reverse=True)
@@ -1141,6 +1313,11 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
                 # 无总结价值，不再当限流重试，归类为短文跳过（不落盘）。
                 stats["short_content"] += 1
                 print(f"[short-content] {it['title']}（正文 {clen} 字，确为短文非限流，跳过不落盘）")
+                continue
+            # 2026-12-12：抓到正文之后、总结之前——补齐范围终筛 + 客户端源身份终检
+            if _range_skip(it, stats):
+                continue
+            if _identity_blocked(it, stats):
                 continue
             _summarize_article(it, title, content, obsidian, stats)
         elif it["route"] == "video":
@@ -1270,7 +1447,12 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
                     stats["short_content"] += 1
                     print(f"[short-content] {it['title']}（CDP 抓到 {clen} 字短文，确为短文非限流，跳过不落盘）")
                     continue
-                # CDP 成功 → 走常规总结管线
+                # CDP 成功 → 走常规总结管线（2026-12-12：先过补齐范围与身份终检；
+                # CDP 批量此前不回填 publish_time，把 res 里的发布时间交给 _range_skip 补）
+                if _range_skip(it, stats, res[2] if len(res) > 2 else 0):
+                    continue
+                if _identity_blocked(it, stats):
+                    continue
                 _summarize_article(it, res[0], res[1], obsidian, stats)
 
     # B站无字幕视频：本轮统一「有界 ASR 池」批量转写（不阻塞公众号 CDP 批次 / 重试 / 其他源）。
@@ -1329,6 +1511,9 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
     # B站 cookie 检测结果并入健康度行（仅异常态展示，正常态静默）
     _cookie_label = _bili_mod.cookie_health_label()
     _cookie_seg = f" · {_cookie_label}" if _cookie_label else ""
+    # 客户端源的两个新计数只在有值时显示（2026-12-12）
+    _identity_seg = f" · 错号拦截 {stats['identity_mismatch']}" if stats.get("identity_mismatch") else ""
+    _range_seg = f" · 范围外跳过 {stats['out_of_range']}" if stats.get("out_of_range") else ""
 
     # 📊 健康度一行：视频 / 动态（速览·完整）/ 文章 / 跳过项，异常时一眼可见
     print(
@@ -1342,7 +1527,7 @@ def apply_summaries(items: list, obsidian: bool = False, session=None,
         f" · scys重复 {stats.get('cross_dup_skip', 0)}"
         f" · 登记表跳过 {stats.get('registry_skip', 0)}"
         f" · 限流待重试 {len(refetch_next)} · 墙文移除 {len(dropped)} · 错误 {stats['error']}"
-        f"{_cookie_seg}"
+        f"{_cookie_seg}{_identity_seg}{_range_seg}"
     )
 
     # Agent 待总结队列提示：由 WorkBuddy 执行模型（主 Agent / 子 Agent）接单处理
@@ -1417,12 +1602,20 @@ def main():
     parser.add_argument("--names", type=str, default="",
                         help="回溯目标公众号名（逗号分隔）；客户端模式下也可用来限定本轮账号")
     parser.add_argument("--since", type=str, default="",
-                        help="回溯起点：YYYY-MM-DD 或时间戳；早于该日期的文章不抓")
+                        help="回溯起点：YYYY-MM-DD 或时间戳；早于该日期的文章不抓。"
+                             "与 --client-backfill 同用时：YYYY-MM-DD，或 N / Nd = 最近 N 天")
+    parser.add_argument("--until", type=str, default="",
+                        help="--client-backfill 用：补齐终点 YYYY-MM-DD（默认今天，含当天）")
     parser.add_argument("--batch", type=int, default=0,
                         help="每批最大入队篇数（默认 15），控制单次运行规模、便于自动续批")
     parser.add_argument("--weread-backfill", action="store_true",
                         help="weread 历史补全（公众号补到什么时候）：配合 --names/--since，"
                              "从最新往老翻到 since 为止全部入队；未翻到再跑一次即续批")
+    parser.add_argument("--client-backfill", action="store_true",
+                        help="公众号按日期补齐（微信客户端 collect 流程，隐含 --mode wechat-client）："
+                             "按 --since/--until 的日期范围补齐，进度记在 monitors/.wxclient_backfill.json，"
+                             "可重复运行续跑。不带 --apply = 纯计数（只滚不点文章，打印每号计划清单）；"
+                             "带 --apply 才取链接并入队/总结")
     parser.add_argument("--drain", action="store_true",
                         help="从 backfill_targets.json 队列取第一个未完成 job 续批（自动化用）")
     parser.add_argument("--reset-backfill", type=str, default="",
@@ -1453,6 +1646,36 @@ def main():
                 print(f"ℹ️ 已补充分类：{entry['name']} → {cat}")
             print(f"✅ 「{entry.get('name')}」已在公众号监控名单内，直接跑该号。")
         args.names = entry["name"]
+
+    # ---- 公众号按日期补齐（2026-12-12，客户端 collect 流程）----
+    # 范围解析放在任何微信操作之前：解析不了就直接退出，不碰窗口。
+    client_backfill = bool(args.client_backfill)
+    client_range: dict = {}
+    if client_backfill:
+        from monitors.wechat_client import parse_since, parse_until, WECHAT_CLIENT_BACKFILL_DAYS
+        mode = "wechat-client"  # 与 --add-wechat 同理：隐含客户端模式
+        now = time.time()
+        if args.since:
+            since_ts = parse_since(args.since, now)
+            if since_ts is None:
+                print(f"❌ --since 无法解析：{args.since!r}（支持 YYYY-MM-DD，或 N / Nd = 最近 N 天）",
+                      file=sys.stderr)
+                return
+        else:
+            since_ts = parse_since(str(WECHAT_CLIENT_BACKFILL_DAYS), now)
+            print(f"ℹ️ --client-backfill 未给 --since，默认补最近 {WECHAT_CLIENT_BACKFILL_DAYS} 天")
+        until_ts = parse_until(args.until, now)
+        if until_ts is None:
+            print(f"❌ --until 无法解析：{args.until!r}（支持 YYYY-MM-DD）", file=sys.stderr)
+            return
+        if until_ts < since_ts:
+            print(f"❌ --until（{args.until}）早于 --since，补齐范围为空", file=sys.stderr)
+            return
+        client_range = {"since_ts": since_ts, "until_ts": until_ts}
+        print("📥 客户端补齐范围：{} ～ {}（含两端）{}".format(
+            time.strftime("%Y-%m-%d", time.localtime(since_ts)),
+            time.strftime("%Y-%m-%d", time.localtime(until_ts)),
+            "" if args.apply else " ｜ 未带 --apply：纯计数，只滚不点文章"))
 
     # 并行编排模式：转发到 run_parallel（保留旧串行路径回退）。weread/客户端模式不走并行（需人在场）。
     if args.parallel and mode not in ("weread", "wechat-client"):
@@ -1515,14 +1738,21 @@ def main():
     # weread 发现 / 撞墙文批量 / scys 复用同一会话，Chrome 全轮最多 kill 一次。
     # 预览（无 --apply）：传 None，weread 自管会话。
     _session_holder = {"obj": None} if args.apply else None
+    # 客户端模式的预览（不带 --apply）在 collect 流程下就是「只列计划、不点文章」；
+    # 旧流程下 discover 只告警、仍按老样子取链接（state 同样不落盘）。
+    client_count_only = mode == "wechat-client" and not args.apply
     all_new = discover_all(subs, state, mode=mode, force_all=args.all_videos,
                            session_holder=_session_holder, include_weread=include_weread,
                            client_names=client_names,
                            client_include_baseline=args.client_include_baseline,
                            client_baseline_only=args.client_baseline_only,
-                           client_max_pages=args.client_max_pages or None)
+                           client_max_pages=args.client_max_pages or None,
+                           client_backfill_since=client_range.get("since_ts"),
+                           client_backfill_until=client_range.get("until_ts"),
+                           client_count_only=client_count_only,
+                           client_backfill_state=None)
 
-    if not all_new:
+    if not all_new and not client_count_only:
         # 首跑踩坑：discover_all 返回 0 时容易被误认成「成功无新内容」，这里显式提示，
         # 便于第一时间发现「代理冷启动 / 限流 / 窗口内无更新 / 订阅源异常」。
         print("ℹ️ 本轮 discover_all 返回 0 条新内容（窗口内无更新 / 代理暂时无响应 / "
@@ -1536,7 +1766,9 @@ def main():
         run_id = new_run_id()
         started = time.time()
         _ledger_record_discover(run_id, all_new)  # P0 Ledger：发现阶段每源计数
-        save_state(state)
+        if not client_backfill:
+            # 按日期补齐不碰 seen/baseline（discover 在补齐模式下不改 state），不必重写 state.json
+            save_state(state)
         # 单一共享 CDP 会话（惰性）：weread 直连源 / scys / 公众号撞墙文 / 重试 共用一个，
         # Chrome 最多杀一次。活 Chrome 带调试端口时本就 0 kill；无端口时只在「确有撞墙文」
         # 或「有 scys / weread 开启」才 kill 一次（profile_clone 路径），纯 B站/动态轮次
@@ -1544,7 +1776,11 @@ def main():
         scys_pending_n = 0
         stats = apply_summaries(
             all_new, args.obsidian, session=None, session_holder=_session_holder,
+            **client_range,  # 补齐模式带上 since_ts/until_ts：总结前用真实发布时间做范围终筛
         )
+        if client_backfill and all_new:
+            from monitors.wechat_client import acknowledge_backfill_items
+            acknowledge_backfill_items(all_new, **client_range)
         # scys（生财有术）日常增量：复用同一会话，抓到的原文进 scys 专属待总结队列
         # ⚠️ --mode weread / wechat-client 时跳过（公众号单独跑，scys 不在此轮执行）
         if mode not in ("weread", "wechat-client") and subs.get("scys"):

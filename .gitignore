@@ -30,6 +30,10 @@ monitors/*.log
 monitors/gate_blockers.*.jsonl
 monitors/.mp_cache.json
 monitors/.mp_bookid_cache.json
+# 微信客户端补齐和错号台账含本机订阅、标题和文章链接
+monitors/.wxclient_backfill.json
+monitors/.wxclient_backfill.json.tmp
+monitors/.wxclient_identity_mismatch.json
 monitors/.poll_daemon.pid
 monitors/.relogin.lock
 monitors/.relogin.mutex

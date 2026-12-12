@@ -9,7 +9,7 @@
 |------|------|
 | `state.py` | 每源去重状态（`state.json`），per-source 裁剪防膨胀 |
 | `wechat.py` | 公众号源（旧 wewe-rss 代理，**永久停用** `WECHAT_SOURCE_ENABLED=0`，代理平台 2026-07-20 下线；保留不动） |
-| `wechat_client.py` | **公众号微信客户端源（2026-12-11，人在场前台）**：`run.py --mode wechat-client` 启用；preflight→常驻搜一搜窗口→公众号主页→**首跑默认跨页抓最近 20 篇（存量 URL 跳过）**/增量逐页扫到已见边界→当前页新文一次 `open --batch` 复制 mp 链接，交 `apply_summaries` 文章管线。依赖 Windows 前台微信 + `wechat-content` 技能；不进入 auto/parallel。2026-12-11 全量端到端已验证（2 号约 27.5s，冷启动 27.6s）；新增号标准入口 `--add-wechat`；`--client-baseline-only` 只建基线。运行前把 ZCode/编辑器/Chrome 等前台窗口最小化。机制/边界见 `references/wechat-client-monitor.md` |
+| `wechat_client.py` | **公众号微信客户端源（Windows 前台）**。默认 `collect` 先采集清单、核对公众号，再按计划批量取链接，交 `apply_summaries` 处理正文。支持首跑、日常增量与 `--client-backfill` 按日期补齐。依赖 `wechat-content` 技能。运行及验收状态见[微信客户端监控](../references/wechat-client-monitor.md)。 |
 | `weread.py` | **weread 直连公众号源（现役接替方案，PLAN-20260919）**：代码默认 `WEREAD_SOURCE_ENABLED=0`，需 `.env` 显式设 `1` 启用；微信读书登录态页内 fetch `/web/mp/articles` 发现新文（时间窗语义，断跑补齐封顶 30 天），正文走 mp 原文直链；登录失效自动弹码扫码续期、验证码停手转过码、双层配额熔断（日 `WEREAD_DAILY_QUOTA=25` / 小时 `WEREAD_HOURLY_QUOTA=6`）、**连环码高危熔断**（滑动窗口内第 2 次验证码提交，默认 30min → 停 12 小时）；历史补全 `run.py --weread-backfill`；bookId 映射在 `BOOK_ID_FALLBACK` + `.mp_cache.json` + `.mp_bookid_cache.json`，新增号用 `scripts/wechat_skill.py resolve --name` 在线解析；实测真源 `references/weread-direct-source.md` |
 | `bilibili.py` | B站UP主源（官方 API + WBI 签名，带登录 Cookie） |
 | `ad_filter.py` | 广告过滤：整篇纯广告 skip / 干货夹广告净化保留 |
@@ -44,7 +44,7 @@
 
 1. **运行**：
    - 日常「跑一下」：`python monitors/run.py --mode auto --apply`（**仅 B站 + scys**，无 captcha；仅看发现列表去掉 `--apply`）。
-   - 公众号（**优先，微信客户端，需人在前台**）：日常 `python monitors/run.py --mode wechat-client --apply`（首跑默认跨页抓最近 20 篇、存量 URL 跳过；`--client-baseline-only` 只建首屏基线；`--names <号>` 单号调试）。**新增号**：`python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply`（写订阅 + 首跑抓 20 篇；已在名单则直接跑）。**运行前把 ZCode/编辑器等前台窗口最小化**，只留微信；2026-12-11 全量端到端已验证（2 号约 27.5s）。
+   - 公众号（**优先，微信客户端，需人在前台**）：日常 `python monitors/run.py --mode wechat-client --apply`，首跑默认跨屏抓最近 20 篇，`--client-baseline-only` 只建首屏基线。默认流程去掉 `--apply` 可预览，`--names <号>` 可限定账号。新增号用 `python monitors/run.py --add-wechat "<显示名>" --category "<分类>" --apply`，补齐用 `python monitors/run.py --client-backfill --names <号> --since <日期> [--until <日期>] [--apply]`。操作前先让微信保持前台，运行期间暂停使用鼠标键盘。
    - 公众号（备用，weread 直连）：`python monitors/run.py --mode weread --apply`（**只跑 weread 直连源**，撞人机验证由 agent 自动截图识图过码；`--with-weread` 可在 auto 里强制带上公众号）。
 2. **发现阶段（discover_all）**：
    - 公众号（**仅 `--mode weread` / `--with-weread` 时**；weread 直连源，2026-09-19 起现役）：旧 wewe-rss 代理已死（`WECHAT_SOURCE_ENABLED=0` 永久停用）；接替方案 `monitors/weread.py`，`WEREAD_SOURCE_ENABLED=1` 启用。监控名单 = `subscriptions.json` wechat 列表（当前：中金点睛、哥飞；生财有术走 scys 渠道，DeepVan 已退订）。**时间窗增量**（基础 2 天、断跑自动补齐封顶 30 天，按 createTime 过滤与更新频率无关；首跑只建基线）；正文走 mp 原文直链（与普通公众号同管线）。异常自动处置：cookie 失效 → 自动截登录页面（可能是二维码或微信快捷登录），本地检测 cookie 变化后续抓；验证码 → 会话内模型过码（`scripts/weread_captcha.py`）；**双层配额熔断**（日 25/小时 6，到线跳过/停止续批）；**连环码高危熔断**（滑动窗口内连续 2 次验证码提交 → 停 12 小时）。机制/翻页规则/防封纪律见 `references/weread-direct-source.md`。

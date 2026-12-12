@@ -13,6 +13,8 @@ import os
 import re
 import sys
 from datetime import datetime, timezone, timedelta
+# html.unescape 取别名：本模块多处形参/局部变量叫 html（会遮蔽标准库模块名）
+from html import unescape as _html_unescape
 from pathlib import Path
 
 import requests
@@ -66,6 +68,124 @@ def is_wechat_article_url(url: str) -> bool:
     return isinstance(url, str) and "mp.weixin.qq.com" in url
 
 
+# ── mp 文章页账号身份（2026-12-12）──────────────────────────────────────────
+# 公众号监控靠微信客户端 GUI 选账号卡，OCR 可能进错账号（搜「哥飞」进了「哈哈哥飞」）
+# 而静默通过。mp 文章页 HTML 里有权威号名，抓正文时顺手取出，供下游做终检：
+# 页面号名 ≠ 订阅名 → 拦截不落库。本块只管「提取 + 进程内缓存」，不做拦截判断。
+#
+# 号名真源只有三处，按优先级：`var nickname = htmlDecode("…")` → `var nickname = "…"` →
+# 页头 `id="js_name"` 元素。`og:article:author` 是作者署名（「中金点睛」的文章署
+# 「中金研究」），不等于号名，绝不取；广告位 `nick_name: '微信广告'`、
+# 小程序 `nickname: "data-miniprogram-nickname"` 是噪音。
+_MP_IDENTITY: dict[str, dict] = {}   # {url: {"nickname": str, "biz": str}}，按 URL 原串键，仅进程内
+_MP_IDENTITY_MAX = 2000             # 最多保留最近 N 条，超出丢最旧的
+
+# JS 字符串字面量：单双引号皆可，容忍 \" 与 \\ 转义；第 2 组是引号内的内容
+_MP_JS_STR = r"""(["'])((?:(?!\1)[^\\]|\\.)*)\1"""
+_MP_NICKNAME_DECODED = re.compile(       # var nickname = htmlDecode("…")
+    r'var\s+nickname\s*=\s*(?:""\s*\|\|\s*)?htmlDecode\(\s*' + _MP_JS_STR, re.S)
+_MP_NICKNAME_LITERAL = re.compile(       # var nickname = "…"
+    r'var\s+nickname\s*=\s*(?:""\s*\|\|\s*)?' + _MP_JS_STR, re.S)
+_MP_JS_NAME = re.compile(                # 页头 <a id="js_name">号名</a>
+    r'<([a-z][a-z0-9]*)\b[^>]*\bid\s*=\s*(["\'])js_name\2[^>]*>(.*?)</\1>', re.S)
+# var biz = "<值>" || ""; 或 var biz = "" || "<值>"。同页的 var bizuin / var bizMap /
+# var biz = opt.biz || window.biz 都不命中（biz 后必须直接跟 = 且右值带引号）。
+_MP_BIZ = re.compile(r'var\s+biz\s*=\s*"([^"]*)"(?:\s*\|\|\s*"([^"]*)")?')
+_MP_BIZ_VALUE = re.compile(r'[A-Za-z0-9+/=]{8,40}')
+# JS 转义，按书写顺序逐个吃掉：代理对（高位 D800–DBFF 紧跟低位 DC00–DFFF 才算一对，
+# 否则紧跟的下一个 \uXXXX 会被误吞）/ 单个 \uXXXX / \xHH / \" \\ 等单字符转义
+_MP_JS_ESCAPE = re.compile(
+    r'\\u(?P<hi>[dD][89abAB][0-9a-fA-F]{2})\\u(?P<lo>[dD][cdefCDEF][0-9a-fA-F]{2})'
+    r'|\\u(?P<cp>[0-9a-fA-F]{4})'
+    r'|\\x(?P<hx>[0-9a-fA-F]{2})'
+    r'|\\(?P<ch>.)', re.S)
+
+
+def _mp_js_unescape(raw: str) -> str:
+    """还原 JS 字符串字面量内容里的转义（\\uXXXX / \\xHH / \\" \\\\ 等）。
+
+    代理对（emoji）合并成单字符；孤立代理项编不成 UTF-8，原样保留不冒险。
+    """
+    def _sub(m):
+        hi, cp = m.group("hi"), m.group("cp")
+        if hi is not None:
+            return chr(0x10000 + ((int(hi, 16) - 0xD800) << 10) + (int(m.group("lo"), 16) - 0xDC00))
+        if cp is not None:
+            return m.group(0) if 0xD800 <= int(cp, 16) <= 0xDFFF else chr(int(cp, 16))
+        if m.group("hx") is not None:
+            return chr(int(m.group("hx"), 16))
+        return {"n": "\n", "r": "\r", "t": "\t"}.get(m.group("ch"), m.group("ch"))
+    return _MP_JS_ESCAPE.sub(_sub, raw)
+
+
+def extract_mp_identity(html: str) -> dict:
+    """从 mp 文章页 HTML 提取账号身份。返回 {"nickname": str, "biz": str}，取不到的为空串。
+
+    nickname 优先级：`var nickname = htmlDecode("…")` → `var nickname = "…"` →
+    页头 `id="js_name"` 元素文本 → 空。biz 取 `var biz = "<值>" || ""` /
+    `var biz = "" || "<值>"` 里字符集为 base64、长度 8–40 的值。
+    纯函数（不碰缓存）；空串或非字符串输入直接返回两个空串。
+    """
+    if not isinstance(html, str) or not html:
+        return {"nickname": "", "biz": ""}
+    # A) 号名：htmlDecode 写法 → 字面量写法 → 页头 js_name（同一写法出现多次时取第一个非空值）
+    nickname = ""
+    for pattern in (_MP_NICKNAME_DECODED, _MP_NICKNAME_LITERAL):
+        for m in pattern.finditer(html):
+            # 先还原 JS 转义再解 HTML 实体：与页面「JS 解析 → htmlDecode」的先后一致
+            nickname = _html_unescape(_mp_js_unescape(m.group(2))).strip()
+            if nickname:
+                break
+        if nickname:
+            break
+    if not nickname:
+        m = _MP_JS_NAME.search(html)
+        if m:
+            # 元素文本是 HTML 文本而非 JS 字面量：只解实体，不做 JS 转义
+            nickname = _html_unescape(re.sub(r'<[^>]+>', '', m.group(3))).strip()
+    # B) biz：两种写法各取一个候选，认第一个像 base64 的值
+    biz = ""
+    for m in _MP_BIZ.finditer(html):
+        for cand in m.groups():
+            if cand and _MP_BIZ_VALUE.fullmatch(cand):
+                biz = cand
+                break
+        if biz:
+            break
+    return {"nickname": nickname, "biz": biz}
+
+
+def _record_mp_identity(url, html) -> None:
+    """抓取时就地记账号身份（2026-12-12）。**观测零件，失败一律吞掉**——绝不影响抓取结果。
+
+    取不到身份（墙页/空页）不写：等价于「未知」，也不拿空值冲掉同 URL 先前记到的真身份。
+    """
+    try:
+        if not isinstance(url, str) or not url:
+            return
+        ident = extract_mp_identity(html)
+        if not (ident["nickname"] or ident["biz"]):
+            return
+        _MP_IDENTITY.pop(url, None)   # 先 pop 再写：重复 URL 刷新到最新
+        _MP_IDENTITY[url] = ident
+        while len(_MP_IDENTITY) > _MP_IDENTITY_MAX:
+            _MP_IDENTITY.pop(next(iter(_MP_IDENTITY)))
+    except Exception:
+        pass
+
+
+def get_mp_identity(url: str) -> dict:
+    """返回本进程内最近一次抓取该 URL 时记录的身份；未知返回 {"nickname": "", "biz": ""}。
+
+    键是传给抓取函数的 URL 原串（不做归一化）；返回的是副本，调用方改不动缓存。
+    """
+    try:
+        ident = _MP_IDENTITY.get(url)
+    except Exception:      # 不可哈希的 url
+        ident = None
+    return dict(ident) if ident else {"nickname": "", "biz": ""}
+
+
 def _cdp_fetch_generic(url: str, out_dir_name: str, out_name: str = "latest.md") -> dict:
     """通用 CDP 抓取（scys 与微信文章共用）：带登录态破墙。
 
@@ -102,6 +222,8 @@ def _fetch_wechat_article(url: str, cdp_on_fail: bool = True):
     """
     # 1) 直连（无头请求，快，不需 Chrome）
     html, response = _download(url)
+    # 2026-12-12 账号身份：拿到 HTML 就记（观测零件；墙页取不到则不写，绝不影响抓取）
+    _record_mp_identity(url, html)
     if html:
         soup = BeautifulSoup(html, 'html.parser')
         content = (
@@ -129,6 +251,7 @@ def _fetch_wechat_article(url: str, cdp_on_fail: bool = True):
                 print("❌ 微信 CDP 抓取正文过短，视为失败")
                 return None
             _record_images(url, html="", kind="wechat_cdp_text_only")
+            # 账号身份：这条内联 CDP 只拿到正文文本、拿不到 HTML，不记录（同图片台账）
             return (result["title"], body, 0)
         except Exception as e:
             print(f"❌ 微信 CDP 抓取失败: {e}")
@@ -147,6 +270,12 @@ def fetch_wechat_batch(urls: list, out_dir: str = "wechat_cdp_batch", session=No
     优先走 live Chrome 的 CDP（connect_over_cdp，不 kill 用户 Chrome）；
     若本机无 debug 端口 → 回退 profile_clone：整批只复制/同步一次 profile，
     启一个 headless 实例访问全部 url。
+
+    账号身份（2026-12-12）：不传 session 的两条路径（live Chrome CDP / profile_clone）
+    在 `_handle` 里取 `page.content()` 记进缓存（见 get_mp_identity）；传 session 的
+    路径由 `shared/cdp_session.py` 的 `SharedCdpSession.fetch_wechat` 在页面还开着时
+    自己记录（同在 2026-12-12 补上）——`session.wechat_batch` 只回 (title, body, 0)，
+    这里拿不到 HTML。
 
     Returns:
         {url: (title, body, publish_time) 抓取成功 | None 撞墙/失败/过短}
@@ -192,6 +321,11 @@ def fetch_wechat_batch(urls: list, out_dir: str = "wechat_cdp_batch", session=No
     def _handle(page, url):
         title = page.title()
         body = _extract(page)
+        # 2026-12-12 账号身份：页面还开着，顺手取 DOM 快照记进缓存（观测零件，失败不影响抓取）
+        try:
+            _record_mp_identity(url, page.content())
+        except Exception:
+            pass
         if any(m in body for m in login_markers):
             print(f"[batch] {url} 命中登录墙，跳过")
             return None
