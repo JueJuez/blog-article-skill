@@ -181,3 +181,51 @@ try {
 - `scripts/wechat_skill.py check` 确认识别两份技能。若 Codex 子进程遇到 `WinError 10106` 或 Windows PowerShell 报 `8009001d`，在当前 PowerShell 进程补入 `SystemRoot=C:\Windows`、`WINDIR=C:\Windows`、`ComSpec=C:\Windows\System32\cmd.exe` 后重试。本轮补齐后两类错误均消失，技能窗口探针返回 `weixin=[]`、`appex=[]`。
 - `done` 表示当前范围的链接清单已取完。已取链接随断点保存正文待交接任务，正文处理交回后清理该任务；中断在一批内部时，该批尚未写入项目断点的链接可能重取。缺日期、`gap_risk`、页数或条数上限截断时继续保留未完成状态。
 - 真机留给新会话。先做 §7 的窗口预检和三号只读预览，再核 20 篇首跑计时、十轮成功率、补齐中断恢复与 UIA 探针。旧流程可用 `WECHAT_CLIENT_FLOW=legacy` 回退。项目与技能的提交和远端版本以各自 Git 记录为准。
+
+## 真机验收记录（2026-12-12，哥飞只读首轮）
+
+命令：`WECHAT_CLIENT_UIA_PROBE=1 python monitors/run.py --mode wechat-client --names '哥飞'`（无 `--apply`，未改 state；微信主窗口真实前台）。
+
+通过项：
+
+- `wechat_skill.py check` 识别到 wechat-content 与 selfmedia-backend。
+- `flow=collect`；`identity=ok`（UIA 探针里主页标题即「哥飞」）；技能调用 7 次。
+- 时延：搜索 9s / 清单 20s / 恢复 1s，collect 26.7s、整轮 32.6s。首跑 20 篇取链接的 ≤60s 判据仍未测。
+- UIA 探针落盘 `%LOCALAPPDATA%\wechat-content\logs\uia_probe_哥飞.txt`：列表卡是 Button，名字含标题与阅读/赞；日期头（今天/昨天/星期几）在 UIA 里可读；**没有逐条 URL/Hyperlink**，故「不打开文章直接取链接」不可行。
+
+未通过项（§7 第 1 步：计划 12 篇 vs 人工 14 篇）：
+
+1. **付费误判**：12-12 文章《【哥飞SEO教程】付费提交AI导航站值不值？我用utm算了三家的账》被标 `paid`（`付费跳过 1`），未进计划。技能 `wechat_open_article.ps1` 的 paid 判定取卡片顶部 ±110px 内任意含「付费」的 OCR 行，标题自身命中；该号会每轮永久跳过这篇。修法需先确认真实付费卡 badge 的 OCR 位置（在标题组内还是 meta 行），再收紧判定。
+2. **漏条**：12-10《年入1030万元的开源公司，没有销售团队》在 UIA 探针清单里，但 12 屏 collect 结果没有它（该文 12-11 已有笔记，本次未造成丢失）。同时 `gap_risk` 报 10/12 对相邻屏对齐存疑；12 屏只拿到 13 条、约 1 条/屏，`scroll_steps=4` 时屏间可能越过整张卡。
+3. 另：哥飞 `wxclient` baseline 只有一条 9-28 旧标题，增量边界永远到不了，每次扫满 12 屏并报 `collect_cap`（符合设计告警，但基线需要重建）。
+
+未跑：十轮成功率、`--apply` 取链接/首跑计时、`--client-backfill`、错号注入。
+
+### 后续诊断与修复（同日）
+
+- **付费误判已修**：按用户提供的财联社付费卡截图（标题行右侧「付费」小标签，meta 行为「付费 13 赞 10」），把技能 `wechat_open_article.ps1` 的 `paid` 判定从「卡片顶部 ±110px 内任意含『付费』」改成「卡片 meta 区（标题最后一行下方 100px 内）匹配 `付费\d+`」，并把 `付费` 纳入 `hasMeta`，避免只带付费计数的卡被丢。brain 源与本机副本已同步，SKILL.md 与 [wechat-client-monitor](../../references/wechat-client-monitor.md) 已改。重跑哥飞预览：`待取 12 → 13`，那篇《…付费提交AI导航站…》进入计划第 1 条，`付费跳过` 消失。真实付费卡尚未在真机重验，但 `付费13赞10`/`付 费 1 3 赞 1 0` 的正则验证通过，meta 行距标题约 48px，落在新窗口内。
+- **漏条根因已定位（未修）**：用 `scroll_steps=4` 复跑哥飞 collect，逐屏数据为 `屏1=[今天, 昨天]` → `屏2=[昨天, 星期三]`，12-10《年入1030万元…》在两次 OCR 之间被整张跳过，**OCR 从未看到它**，不是解析过滤。另：该 UI 的可视区约 885px、一张卡高 584px，一屏最多容纳 1–2 条，`_find_overlap` 要求的「连续 2 条重叠」结构上做不到，所以 10/12 对相邻屏都报 `gap_risk`——这个告警在当前布局下是噪声，同时漏条也不会被它兜住。
+- **下一步建议（待拍板）**：把 collect 的清单读取从 OCR 换成 UIA——真机探针显示 UIA 里有完整卡片标题、相对日期（今天/昨天/星期四）和阅读/赞，且包含视口外已加载的卡片；逐条 URL 仍取不到（无 Hyperlink）。UIA 读列表可同时解决 OCR 漏读、日期缺失和跨屏对齐，代价是要重写 `Invoke-Collect` 的读取层并补离线测试。低成本临时方案是 `scroll_steps=2` + 提高屏数，但仍无重叠保证、耗时翻倍，只能缓解。
+
+## 2026-12-13 UIA 升级与哥飞补抓（已验收）
+
+### 技能侧（brain `wechat-content`）
+
+- **collect 默认 UIA 读清单**：新增 `Get-UiaRoot` / `ConvertFrom-UiaCardName` / `Get-UiaCollectScreen` / `Wait-HomeUiaChanged`。
+  - 卡片 = ClassName 含 `article-item` 的 Button，Name = 完整标题 + `阅读/付费 N 赞 M`；标题取最后一个「空白+阅读|付费+数字」之前的部分，`付费N` 才判 paid。
+  - 日期 = 独立 Text 节点，按 **UIA 树顺序**接龙；不按 Y 排序（新卡刚加载时 Y 是过渡值，曾把新卡插到旧卡之间）。
+  - 每次返回**已加载的全部卡片**（含视口外、IsOffscreen=true），首次读不到卡片/贴图才回退 OCR（`read_mode=ocr`）。
+  - 逐屏只输出「上一屏尾 2 条 + 新增」，`y` 改为屏内顺序号；`item_total` 为去重条数；timings 增加 `uia_ms`。
+- **批量取链接（真机暴露的 5 个问题一并修）**：
+  1. 标题匹配：`Normalize-Title` 补 `〖〗`；UIA 完整标题 vs OCR 截断标题的相似度会低于 0.75，12 字前缀包含也会因括号失配。
+  2. 回顶：`Scroll-HomeToPage` 分批上滚 40 格，直到「首卡标题+Y 不再变化」；头像/页签是吸顶的，不能当判据，首卡 Y 单独也不可靠（UIA 只见过已加载窗口）。
+  3. 滚轮前 `Ensure-Foreground`：否则滚轮发给 ZCode，页面不动会被误判到顶/到底。
+  4. UIA 定位：`Find-UiaArticleCard` 在已加载卡里按标题匹配；未加载就向下滚 4 格再读 UIA（最多 30 轮），命中后滚进视口、点标题区（0.7 卡高），OCR 定位保留为回退。
+  5. 同窗口关文章：微信 4.x 把文章导航在同一标签页，Ctrl+W/× 会关掉整个窗口。`Close-CurrentArticle` 在文章窗口==主页窗口时，点文章页作者的公众号名链接（`wx_tap_link`/`wx_follow_nickname`）回主页；`微信公众平台`/`微信` 通用标题不参与点错篇判定；点一次没打开会再点一次。
+- 项目侧只加了一个回归测试（UIA 尾 2+新增、顺序 y 的合并），全量 `pytest` **2290 passed**。
+
+### 真机结果
+
+- **哥飞预览**：`identity=ok`，12 屏 20 条（含此前漏掉的 12-10），`gap_risk` 为空，collect 约 16s、整轮约 30s。
+- **哥飞补抓**（`--client-backfill --since 2026-11-20 --until 2026-12-09 --apply`）：17/17 全部取到链接，断点 `剩 0`；连同增量已取的 2 篇，共 **19 篇**在 `monitors/pending_summaries.json` 等待总结。复制菜单偶发抖动（「⋯」里没拿到链接）靠重试通过，最后一篇重试 3 次。
+- 仍未重验：真实付费卡在线上流程中的表现（规则与截图一致）、`--client-backfill` 中断续跑、十轮成功率、>40k 多块源。`collect_cap` 告警仍会出现——哥飞 baseline 只有一条 9-28 旧标题，属于预期告警。

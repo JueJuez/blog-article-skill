@@ -683,6 +683,20 @@ def test_merge_screens_aligns_overlapping_screens_in_document_order():
     assert health["gap_risk"] == []
 
 
+def test_merge_screens_accepts_uia_tail_screens_with_sequential_y():
+    """UIA 逐屏返回「上一屏尾 2 条 + 新增」，y 是顺序号（新卡加载时屏幕坐标会跳变）。"""
+    health = wc._new_health()
+    titles = [f"第{number}篇公众号文章标题" for number in range(1, 21)]
+    screens = [
+        _screen(0, *[_row(titles[i]) for i in range(10)]),
+        _screen(1, *[_row(titles[i]) for i in range(8, 10)]),   # 没有新卡：只有尾 2 条
+        _screen(8, *[_row(titles[i]) for i in range(8, 20)]),   # 新卡加载：尾 2 条 + 10 条新
+    ]
+    merged = wc.merge_screens(screens, "测试号", health)
+    assert _texts(merged) == titles
+    assert health["gap_risk"] == []
+
+
 def test_merge_screens_fills_empty_date_and_flags_from_later_screen():
     screens = [
         _screen(0, _row(T[0]), _row(T[1]), _row(T[2])),
