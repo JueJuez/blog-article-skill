@@ -603,8 +603,8 @@ CDP 通道从 `unknown_no_html` 变为可数图（拿到 DOM 时按 `images_not_
 机制/防封纪律见 `references/weread-direct-source.md`。
 新增公众号 bookId：`python scripts/wechat_skill.py resolve --name "<公众号>"`（底层 `selfmedia-backend` 的 `searchbiz` → fakeid → `MP_WXS_<数字>`；结果写 `monitors/.mp_bookid_cache.json`，`resolve_book_ids` 自动读取），不再手工抄；见 `references/mp-backend-cdp.md`。
 
-**微信公众号客户端源 · 2026-12-12 改造（已同步本机，待真机验收）**。本机已验证技能支持 `open --collect`，项目入口默认解析为 `collect`。接口与验收见[改造交接](plans/PLAN-20261212-wechat-client-optimization.md)的 §4、§7 与续做结果。
-- 默认流程 `collect`（先数后取）：搜索 → 进主页逐屏只读滚出清单 → 项目侧合并清单/日期接龙/定计划 → 按块批量取链接；不带 `--apply` 即纯预览（只列计划，不打开文章）。已安装技能不认识 `open --collect` 时自动回退并告警 `skill_unsupported`。`WECHAT_CLIENT_FLOW=legacy` 可手动回退。
+**微信公众号客户端源 · 2026-12-12 改造（2026-12-13 真机验收）**。本机已验证技能支持 `open --collect`，项目入口默认解析为 `collect`。接口与验收见[改造交接](plans/PLAN-20261212-wechat-client-optimization.md)的 §4、§7 与续做结果。
+- 默认流程 `collect`（先数后取）：搜索 → 进主页逐屏只读滚出清单 → 项目侧合并清单/日期接龙/定计划 → 按块批量取链接；不带 `--apply` 即纯预览（只列计划，不打开文章）。清单默认走 UIA（技能返回 `read_mode=uia`：完整标题 + 相对日期 + 视口外已加载卡片；逐屏「上屏尾 2 条 + 新增」），UIA 首次读不到卡片才回退 OCR。批量取链接先用 UIA 定位卡片，同窗口关闭走文章页作者号名链接回主页。已安装技能不认识 `open --collect` 时自动回退并告警 `skill_unsupported`。`WECHAT_CLIENT_FLOW=legacy` 可手动回退。
 - 进主页身份校验：进了别的号 → `WX_IDENTITY_MISMATCH`，该号作废、不改 state。抓到正文后的错号拦截：页面号名与订阅名/别名不一致 → 不总结，留痕 `monitors/.wxclient_identity_mismatch.json`（`WECHAT_IDENTITY_GATE=0` 关）。
 - 按日期补齐：`python monitors/run.py --client-backfill --names <号> --since <YYYY-MM-DD|N|Nd> [--until <YYYY-MM-DD>] [--apply]`。不带 `--apply` 只预览。`monitors/.wxclient_backfill.json` 保存已取链接和待交接的正文任务，重跑同一日期范围可恢复。顶部无日期的条目按最新纳入，有真实发布时间时按日期终筛，正文重试沿用该条目的补齐范围。
 - 技能错误按 `WX_*` 标记分类：托盘状态整轮停手、窗口状态未知停该号、失焦有界重试；批量结果按 index 回配，未执行的不算失败。
