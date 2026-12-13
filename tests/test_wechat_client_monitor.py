@@ -643,11 +643,28 @@ def test_stop_date_tokens_with_future_since_only_covers_days_before_today():
 def test_parse_since_accepts_dates_and_recent_days():
     assert wc.parse_since("2026-11-20", NOW_TS) == _epoch(2026, 11, 20)
     assert wc.parse_since("2026/11/20", NOW_TS) == _epoch(2026, 11, 20)
-    for text in ("7", "7d", " 7D "):
+    for text in ("7", "7d", " 7D ", "7天", "7日"):
         assert wc.parse_since(text, NOW_TS) == _days_ago(7), text
 
 
-@pytest.mark.parametrize("bad", ["", None, "abc", "2026-13-01", "7天", "2026-11-20 10:00", "-3", "1.5"])
+@pytest.mark.parametrize("text, expected", [
+    ("1m", (2026, 11, 12)), ("2m", (2026, 10, 12)), ("3m", (2026, 9, 12)),
+    ("1个月", (2026, 11, 12)), ("3个月", (2026, 9, 12)),
+    ("1q", (2026, 9, 12)), ("一季度", (2026, 9, 12)), ("2季度", (2026, 6, 12)),
+    ("6m", (2026, 6, 12)), ("半年", (2026, 6, 12)),
+    ("1y", (2025, 12, 12)), ("1年", (2025, 12, 12)), ("一年", (2025, 12, 12)),
+])
+def test_parse_since_accepts_calendar_units(text, expected):
+    assert wc.parse_since(text, NOW_TS) == _epoch(*expected)
+
+
+def test_parse_since_calendar_month_clamps_to_month_end():
+    march31 = _epoch(2026, 3, 31)
+    assert wc.parse_since("1m", march31) == _epoch(2026, 2, 28)
+    assert wc.parse_since("1y", _epoch(2024, 2, 29)) == _epoch(2023, 2, 28)
+
+
+@pytest.mark.parametrize("bad", ["", None, "abc", "2026-13-01", "2026-11-20 10:00", "-3", "1.5"])
 def test_parse_since_rejects_unparseable_text(bad):
     assert wc.parse_since(bad, NOW_TS) is None
 

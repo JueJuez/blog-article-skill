@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -1133,19 +1134,53 @@ def _parse_ymd(text: str) -> int | None:
         return None
 
 
+def _shift_months(day: date, months: int) -> date:
+    """按日历月平移；目标月没有该日时取该月最后一天（3-31 减 1 月 = 2-28/29）。"""
+    total = day.year * 12 + (day.month - 1) - int(months)
+    year, month0 = divmod(total, 12)
+    month = month0 + 1
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
 def parse_since(text: str, now=None) -> int | None:
     """--since → 补齐窗口起点（当天本地 00:00 的 epoch）；解析不了返回 None（纯函数）。
 
-    支持 YYYY-MM-DD / YYYY/M/D，或 N / Nd = 最近 N 天（今天 00:00 往前 N 天）。
+    支持：
+      - YYYY-MM-DD / YYYY/M/D
+      - N / Nd / N天(N日) = 最近 N 天
+      - Nm / N月 / N个月 = 最近 N 个日历月
+      - Nq / N季度 / 一季度 = 最近 N 个季度（3N 个月）
+      - Ny / N年 / 一年 = 最近 N 个日历年；半年 = 6 个月
+    日历月/年按“同一天”回退，目标月没有该日时取月末；含今天。
     """
     raw = (text or "").strip().lower()
     stamp = _parse_ymd(raw)
     if stamp is not None:
         return stamp
-    matched = re.fullmatch(r"(\d{1,5})d?", raw)
-    if not matched:
-        return None
-    return _day_epoch(_now_dt(now).date() - timedelta(days=int(matched.group(1))))
+    today = _now_dt(now).date()
+
+    def _months(n: int) -> int:
+        return _day_epoch(_shift_months(today, n))
+
+    days = re.fullmatch(r"(\d{1,5})\s*(?:d|day|days|天|日)?", raw)
+    if days:
+        return _day_epoch(today - timedelta(days=int(days.group(1))))
+    matched = re.fullmatch(r"(\d{1,3})\s*(?:m|mo|month|months|月|个月)", raw)
+    if matched:
+        return _months(int(matched.group(1)))
+    matched = re.fullmatch(r"(\d{1,3})\s*(?:q|quarter|quarters|季度)", raw)
+    if matched:
+        return _months(3 * int(matched.group(1)))
+    if raw in ("一季度", "1季度", "1q"):
+        return _months(3)
+    if raw == "半年":
+        return _months(6)
+    matched = re.fullmatch(r"(\d{1,3})\s*(?:y|yr|year|years|年)", raw)
+    if matched:
+        return _months(12 * int(matched.group(1)))
+    if raw in ("一年", "1年"):
+        return _months(12)
+    return None
 
 
 def parse_until(text: str, now=None) -> int | None:

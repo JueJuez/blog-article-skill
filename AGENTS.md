@@ -20,8 +20,8 @@
 | 关注 / 订阅账号 | [监控说明](monitors/README.md)；B站走 `--subscribe` 查重，不手改名单 |
 | 新增公众号 / 解析 bookId | `scripts/wechat_skill.py resolve --name "<公众号>"`（底层跨项目技能 `selfmedia-backend`：`searchbiz` → fakeid → `MP_WXS_`，结果缓存 `monitors/.mp_bookid_cache.json`）；不再手工抄 id；见 [mp-backend-cdp](references/mp-backend-cdp.md) |
 | 微信搜一搜 / 同业文章调研 | `scripts/wechat_skill.py search` → `fetch`（底层跨项目技能 `wechat-content` 的 web 通道）；按 `brief-template` 拆解；见 [weixin-search-broker](references/weixin-search-broker.md) |
-| 公众号补全 / 补到指定日期 | PIPELINES §4；`--weread-backfill`（需 weread 登录态），旧代理 `--backfill` 已停用；客户端 `--client-backfill --since …` 已同步本机，待真机验收 |
-| 继续客户端监控改造（2026-12-12，待真机验收） | [改造交接](docs/plans/PLAN-20261212-wechat-client-optimization.md)：先读末尾的离线验证记录，再按 §7 真机验收；§4 是技能与项目的接口契约 |
+| 公众号补全 / 补到指定日期 | PIPELINES §4；客户端 `--client-backfill --since …` 已真机验收：`--since last` = 该号最新笔记日期（需 `--names`）、`Nm/Nq/Ny` 日历轴、默认 30 天；`last`/默认会做缺口审计，只告警不自动扩范围。`--weread-backfill`（需 weread 登录态），旧代理 `--backfill` 已停用 |
+| 客户端监控改造（2026-12-13 已验收） | [改造交接](docs/plans/PLAN-20261212-wechat-client-optimization.md)：§4 是技能与项目接口契约，末尾有真机验收、UIA 升级与补齐模式记录；日常按本文件规则运行 |
 | 补齐 UP 主历史视频 | PIPELINES §6；抓取须经 `scripts/run_with_env.py` 包装 |
 | 补齐 scys / 生财有术 | PIPELINES §7 + [scys SOP](references/scys-fetch-sop.md) §9；长任务走 launcher |
 | 补齐系列课 | PIPELINES §5；单集随普通队列，整季走 `backfill_series.py` |

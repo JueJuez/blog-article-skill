@@ -25,6 +25,7 @@ import time
 import random
 import argparse
 import subprocess
+from datetime import date
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -1603,7 +1604,9 @@ def main():
                         help="回溯目标公众号名（逗号分隔）；客户端模式下也可用来限定本轮账号")
     parser.add_argument("--since", type=str, default="",
                         help="回溯起点：YYYY-MM-DD 或时间戳；早于该日期的文章不抓。"
-                             "与 --client-backfill 同用时：YYYY-MM-DD，或 N / Nd = 最近 N 天")
+                             "与 --client-backfill 同用时：YYYY-MM-DD；N/Nd=最近 N 天；"
+                             "Nm/月=最近 N 个日历月；Nq/季度；Ny/年；半年；"
+                             "last=该号最新笔记日期（需 --names，可加 --until）")
     parser.add_argument("--until", type=str, default="",
                         help="--client-backfill 用：补齐终点 YYYY-MM-DD（默认今天，含当天）")
     parser.add_argument("--batch", type=int, default=0,
@@ -1613,8 +1616,9 @@ def main():
                              "从最新往老翻到 since 为止全部入队；未翻到再跑一次即续批")
     parser.add_argument("--client-backfill", action="store_true",
                         help="公众号按日期补齐（微信客户端 collect 流程，隐含 --mode wechat-client）："
-                             "按 --since/--until 的日期范围补齐，进度记在 monitors/.wxclient_backfill.json，"
-                             "可重复运行续跑。不带 --apply = 纯计数（只滚不点文章，打印每号计划清单）；"
+                             "按 --since/--until 的日期范围补齐（--since 可写 last = 该号最新笔记日期），"
+                             "进度记在 monitors/.wxclient_backfill.json，可重复运行续跑。"
+                             "不带 --apply = 纯计数（只滚不点文章，打印每号计划清单）；"
                              "带 --apply 才取链接并入队/总结")
     parser.add_argument("--drain", action="store_true",
                         help="从 backfill_targets.json 队列取第一个未完成 job 续批（自动化用）")
@@ -1653,17 +1657,62 @@ def main():
     client_range: dict = {}
     if client_backfill:
         from monitors.wechat_client import parse_since, parse_until, WECHAT_CLIENT_BACKFILL_DAYS
+        from shared.note_dates import gap_before, note_date_bounds
         mode = "wechat-client"  # 与 --add-wechat 同理：隐含客户端模式
         now = time.time()
-        if args.since:
+        names = [n.strip() for n in str(args.names or "").split(",") if n.strip()]
+        vault = os.getenv("OBSIDIAN_VAULT_PATH", "")
+        last_mode = str(args.since or "").strip().lower() in ("last", "last-note", "上次", "上次记录")
+        if last_mode:
+            if not names:
+                print("❌ --since last 需要配合 --names 指定公众号（逗号分隔）", file=sys.stderr)
+                return
+            if not vault:
+                print("❌ --since last 需要 OBSIDIAN_VAULT_PATH（读取笔记日期）", file=sys.stderr)
+                return
+            bounds: dict[str, tuple[date, date]] = {}
+            missing: list[str] = []
+            for name in names:
+                earliest, latest = note_date_bounds(vault, name)
+                if latest is None:
+                    missing.append(name)
+                else:
+                    bounds[name] = (earliest, latest)
+            if missing:
+                print(f"❌ 找不到这些公众号的带日期笔记：{', '.join(missing)}；请用 --since 显式指定",
+                      file=sys.stderr)
+                return
+            # 多号时取“最早的那个最新笔记”，保证没有任何号被跳过。
+            since_day = min(latest for _earliest, latest in bounds.values())
+            since_ts = parse_since(since_day.isoformat(), now)
+            print(f"ℹ️ --since last → {since_day}（{'、'.join(names)} 最新笔记；"
+                  f"重跑/续跑请直接用 --since {since_day}，避免笔记更新后范围漂移）")
+            for name in names:
+                gap = gap_before(vault, name, since_day)
+                if gap and gap[2] >= 7:
+                    start, end, days = gap
+                    until_hint = date.fromordinal(end.toordinal() - 1)
+                    print(f"⚠️ {name}：{start}～{until_hint} 之间可能有空档（{days} 天）；"
+                          f"如需补中间请用 --since {start} --until {until_hint}")
+        elif args.since:
             since_ts = parse_since(args.since, now)
             if since_ts is None:
-                print(f"❌ --since 无法解析：{args.since!r}（支持 YYYY-MM-DD，或 N / Nd = 最近 N 天）",
-                      file=sys.stderr)
+                print(f"❌ --since 无法解析：{args.since!r}（支持 YYYY-MM-DD；N/Nd=天；"
+                      f"Nm/月=日历月；Nq/季度；Ny/年；半年；last=最新笔记）", file=sys.stderr)
                 return
         else:
             since_ts = parse_since(str(WECHAT_CLIENT_BACKFILL_DAYS), now)
             print(f"ℹ️ --client-backfill 未给 --since，默认补最近 {WECHAT_CLIENT_BACKFILL_DAYS} 天")
+            # 默认窗口容易“只补了近一个月、中间还有更早的空档”：只警告，不自动扩范围。
+            if names and vault:
+                since_day = date.fromtimestamp(since_ts)
+                for name in names:
+                    gap = gap_before(vault, name, since_day)
+                    if gap and gap[2] >= 7:
+                        start, end, days = gap
+                        until_hint = date.fromordinal(end.toordinal() - 1)
+                        print(f"⚠️ {name}：{start}～{until_hint} 之间可能有空档（{days} 天）；"
+                              f"如需补中间请用 --since {start} --until {until_hint}")
         until_ts = parse_until(args.until, now)
         if until_ts is None:
             print(f"❌ --until 无法解析：{args.until!r}（支持 YYYY-MM-DD）", file=sys.stderr)

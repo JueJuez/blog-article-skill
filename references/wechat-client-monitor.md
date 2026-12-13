@@ -93,6 +93,13 @@
 - 健康度自报 `flow=`（实际走的流程）；技能副本过旧时带警告 `skill_unsupported`，并自动走旧流程。
 - 抓到正文后的错号拦截默认开（`WECHAT_IDENTITY_GATE=0` 关）：页面号名与订阅名/别名不一致的文章不总结，留痕 `monitors/.wxclient_identity_mismatch.json`。
 - `--client-backfill --names <号> --since <日期> [--until <日期>]` 按日期预览。带 `--apply` 后取链接并交接正文，断点保存已取链接与待交接任务。预览和真机操作均需微信前台。
+- **补齐模式（2026-12-13）**：
+  - 默认：不传 `--since` → 最近 30 天（`WECHAT_CLIENT_BACKFILL_DAYS`，环境变量可改）。
+  - 时间轴：`--since 1m/2m/3m/6m/1y`（日历月/年，`1q`=3 个月；也支持 `N/Nd` 天、`N月`、`N季度`、`半年`、`一年`）。
+  - 补到上次记录：`--since last` = 该号**最新一篇已落盘笔记**的发布日期（不是上次运行日期；需 `--names`）。多号时取各号最新笔记里最早的那个；`--until` 默认今天。
+  - 补齐全部：客户端受 `WECHAT_CLIENT_BACKFILL_SCREENS`（默认 200 屏）封顶，只适合最近一段；全量走 `--weread-backfill` 或后台通道，不要拿客户端 `--since` 写很久以前当“全量保证”。
+  - 缺口审计：`last` / 默认 30 天开跑前比较笔记日期，若边界前有空档，只打印建议的 `--since/--until`，不自动扩范围；显式 `--since` 视为用户指定起点，不告警。
+  - `last` 解析后会打印具体日期；重跑/续跑请直接用该日期，否则期间落了新笔记会让范围漂移、断点重置。
 
 ## 1. 前置条件
 
@@ -124,6 +131,12 @@ python monitors/run.py --mode wechat-client
 
 # 按日期补齐预览。对数后用同一日期范围加 --apply
 python monitors/run.py --client-backfill --names '<号>' --since '<起始日期>' --until '<结束日期>'
+
+# 补到上次记录（=该号最新笔记日期；开跑前会做缺口审计，只告警）
+python monitors/run.py --client-backfill --names '<号>' --since last
+
+# 时间轴：最近 3 个日历月 / 半年 / 一年
+python monitors/run.py --client-backfill --names '<号>' --since 3m
 ```
 
 > **注意**：客户端模式的“预览”仍会真实操作微信窗口（搜索、点账号卡、翻页），只是不写 state；

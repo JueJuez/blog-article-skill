@@ -800,6 +800,30 @@ def test_client_backfill_defaults_to_last_30_days(monkeypatch, capsys):
     assert "默认补最近 30 天" in capsys.readouterr().out
 
 
+def test_client_backfill_calendar_months(monkeypatch):
+    monkeypatch.setattr(run_mod.time, "time", lambda: _epoch(2026, 12, 12))
+    box = _run_main(monkeypatch, "--client-backfill", "--since", "3m", "--until", "2026-12-12")
+    assert box["discover"]["client_backfill_since"] == _epoch(2026, 9, 12)
+
+
+def test_client_backfill_since_last_reads_notes(monkeypatch, tmp_path, capsys):
+    vault = tmp_path / "vault"
+    for stamp in ("20260928", "20261211"):
+        path = vault / "【监控】" / "公众号" / "测试号" / "日更" / f"{stamp}_x.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(vault))
+    monkeypatch.setattr(run_mod.time, "time", lambda: _epoch(2026, 12, 12))
+
+    box = _run_main(monkeypatch, "--client-backfill", "--names", "测试号",
+                    "--since", "last", "--until", "2026-12-12")
+
+    assert box["discover"]["client_backfill_since"] == _epoch(2026, 12, 11)
+    out = capsys.readouterr().out
+    assert "--since last → 2026-12-11" in out
+    assert "可能有空档" in out and "2026-09-28" in out
+
+
 @pytest.mark.parametrize("argv", [
     ["--client-backfill", "--since", "abc"],
     ["--client-backfill", "--since", "2026-13-01"],
