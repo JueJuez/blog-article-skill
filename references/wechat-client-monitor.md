@@ -89,6 +89,7 @@
 
 - **清单读取默认 UIA**（技能返回 `read_mode=uia`）：卡片是 UIA Button，标题完整、`阅读/付费 N 赞 M` 在 Name 里；日期取独立 Text 节点，按树顺序接龙；一次能读到已加载但滚出视口的卡片。逐屏只返回「上屏尾 2 条 + 新增」，`y` 是屏内顺序号，调用方按标题重叠合并。UIA 首次读不到卡片时自动回退 OCR。
 - **批量取链接**：先 UIA 定位（`Find-UiaArticleCard`，未加载就向下滚 4 格再读，最多 30 轮），命中后把卡滚进视口、点标题区；UIA 找不到才回退 OCR。文章与主页同窗口时，关闭走文章页作者的公众号名链接回主页（不 Ctrl+W，避免关掉整个窗口）。回顶以「首卡标题+Y 不再变化」为准，滚轮前确保窗口在前台。
+- **调用顺序**：项目入口在 collect/open 前已经搜索，向技能传 `--assume-search`；直接调技能 CLI 时 `open --account` / `open --collect` 会先自动搜索目标号，不再依赖上一个搜索页。PS 守卫在结果页查询词与目标号不符时拒绝点卡。
 - 健康度自报 `flow=`（实际走的流程）；技能副本过旧时带警告 `skill_unsupported`，并自动走旧流程。
 - 抓到正文后的错号拦截默认开（`WECHAT_IDENTITY_GATE=0` 关）：页面号名与订阅名/别名不一致的文章不总结，留痕 `monitors/.wxclient_identity_mismatch.json`。
 - `--client-backfill --names <号> --since <日期> [--until <日期>]` 按日期预览。带 `--apply` 后取链接并交接正文，断点保存已取链接与待交接任务。预览和真机操作均需微信前台。

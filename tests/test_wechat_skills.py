@@ -280,7 +280,8 @@ def test_client_collect_builds_command_and_utf8_plan(fake_client):
     assert cmd[:2] == _script(fake_client)
     assert cmd[2:] == ["open", "--collect", "--account", "财联社",
                        "--collect-plan", str(fake_client["plan_path"]),
-                       "--collect-out", str(fake_client["out_path"]), "--topmost"]
+                       "--collect-out", str(fake_client["out_path"]), "--topmost",
+                       "--assume-search"]
     assert fake_client["plan"] == {
         "max_screens": 12, "max_items": 600, "stop_date_tokens": ["8天前", "11月30日"],
         "scroll_steps": 4, "min_title_len": 8, "uia_probe_out": "C:/p/uia_probe_财联社.txt",
@@ -297,8 +298,15 @@ def test_client_collect_defaults_without_topmost(fake_client):
     wx.client_collect("哥飞", max_screens=3, max_items=50, topmost=False)
     cmd = fake_client["cmds"][0]
     assert "--topmost" not in cmd
+    assert "--assume-search" in cmd   # 项目入口已搜索过，跳过技能内自动搜索
     assert fake_client["plan"]["stop_date_tokens"] == [] and fake_client["plan"]["uia_probe_out"] == ""
     assert fake_client["plan"]["max_screens"] == 3 and fake_client["plan"]["max_items"] == 50
+
+
+def test_client_collect_can_let_skill_search(fake_client):
+    fake_client["proc"].stdout = "{}"
+    wx.client_collect("哥飞", max_screens=1, max_items=1, assume_search=False)
+    assert "--assume-search" not in fake_client["cmds"][0]
 
 
 def test_client_collect_rejects_blank_account_without_calling(fake_client):

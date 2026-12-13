@@ -479,7 +479,7 @@ def client_restore_search(*, timeout: int = 60) -> dict:
 
 def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 8,
                         topmost: bool = False, ctrl_click: bool = False,
-                        timeout: int = 180) -> dict:
+                        timeout: int = 180, assume_search: bool = True) -> dict:
     """在搜一搜结果页点击公众号卡，返回主页可见文章候选（无 URL）。
 
     2026-12-12 起成功返回另带 ``profile_name``（主页显示的号名）与 ``identity``
@@ -495,6 +495,9 @@ def client_open_account(name: str, *, max_items: int = 20, min_title_len: int = 
         args.append("--topmost")
     if ctrl_click:
         args.append("--ctrl-click")
+    if assume_search:
+        # 项目入口在打开账号前已经搜索过目标号；跳过技能内的自动搜索，避免重复。
+        args.append("--assume-search")
     return _client_call(args, f"打开公众号主页（{name}）", timeout=timeout)
 
 
@@ -633,7 +636,8 @@ def client_open_articles(titles: list[str], *, page: int = 0, topmost: bool = Tr
 def client_collect(account: str, *, max_screens: int, max_items: int,
                    stop_date_tokens: Iterable[str] = (), scroll_steps: int = 4,
                    min_title_len: int = 8, topmost: bool = True,
-                   uia_probe_out: str = "", timeout: int = 300) -> dict:
+                   uia_probe_out: str = "", timeout: int = 300,
+                   assume_search: bool = True) -> dict:
     """只滚不点、逐屏返回公众号主页清单（2026-12-12；监控「先数后取」的第一步）。
 
     调用 ``wechat_content.py open --collect --account <名> --collect-plan <abs>
@@ -673,6 +677,9 @@ def client_collect(account: str, *, max_screens: int, max_items: int,
            "--collect-plan", str(plan_path), "--collect-out", str(out_path)]
     if topmost:
         cmd.append("--topmost")
+    if assume_search:
+        # 项目入口在 collect 前已经搜索过目标号；跳过技能内的自动搜索，避免重复。
+        cmd.append("--assume-search")
     try:
         try:
             proc = _run(cmd, cwd=root, timeout=timeout)

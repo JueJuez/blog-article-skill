@@ -60,6 +60,11 @@ class DualRunner:
         return {"ok": True, "fatal": "", "items": [], "results": [
             {"index": 0, "title": titles[0], "url": URL, "closed": True, "homepage": True, "error": ""}]}
 
+    def page(self, page=0):
+        # 旧流程翻页也会走 ClientRunner.page；这里必须返回空，不能落到真实微信窗口
+        # （否则测试会读到当前机器上的真实公众号主页，结果依赖现场）。
+        return {"ok": True, "items": []}
+
 
 class ProdLikeRunner(DualRunner, wc.ClientRunner):
     """带生产类身份的假 runner：会被做技能能力检查（普通假 runner 不会）。"""
